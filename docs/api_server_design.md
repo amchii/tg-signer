@@ -1,0 +1,599 @@
+# API Server 设计文档
+
+## 1. 文档目标
+
+本文用于说明移除 NiceGUI、引入 FastAPI/Uvicorn API Server 后的整体架构和迁移边界。
+
+设计目标：
+
+- 保留当前全部 CLI 功能及默认使用方式。
+- API Server 与 Telegram 任务运行在同一个 Python 进程中。
+- API Server 启动后，可以执行一次性操作，也可以启动、停止和查看持续任务。
+- 第一阶段的“持续任务”生命周期与 API Server 进程一致，不包含跨重启自动恢复。
+- Web 前端只作为 API 客户端，不再依赖 NiceGUI。
+- CLI 默认继续直接调用现有 Python 能力，仅新增一组用于控制 API Server 的命令。
+- 复用现有配置模型、Telegram Client、限流、FloodWait 和 SQLite 签到记录能力。
+
+非目标：
+
+- 不把所有 CLI 命令强制改造成 HTTP 客户端。
+- 不引入 JSON-RPC、统一 SDK、LocalBackend/HttpBackend 等额外抽象。
+- 不支持多个 Uvicorn worker 共同管理 Telegram 任务。
+- 第一阶段不实现任务队列、跨进程调度或 Server 重启后的任务自动恢复。
+- 第一阶段不要求提供新的完整 Web 页面；可以先交付 API 和 OpenAPI 文档。
+
+### 1.1 第一阶段决策摘要
+
+| 事项 | 决策 |
+| --- | --- |
+| 现有 CLI | 保持直接调用 Python 业务能力，不强制经过 HTTP |
+| Web / Server CLI | 作为 FastAPI 客户端，通过 `/api/v1/*` 控制服务 |
+| 任务状态 | 进程内存保存；持续任务运行到停止或 Server 退出 |
+| Telegram Client | 同进程共享，跨进程使用 Session Lease 排他 |
+| Server 并发 | 一个 workdir 一个 Server，Uvicorn 固定单 worker |
+| 安全 | 默认 loopback，业务 API 始终要求 Token |
+
+## 2. 总体架构
+
+```mermaid
+flowchart LR
+    CLI["现有 CLI"] --> Services["Application Services"]
+    CLI --> Workers["UserSigner / UserMonitor / UserAutomation"]
+    RemoteCLI["server 子命令"] --> API["FastAPI"]
+    Web["Web 前端"] --> API
+    API --> Services
+    API --> Manager["TaskManager"]
+    Manager --> Workers
+    Services --> Storage["配置文件 / SQLite / 用户缓存 / 日志"]
+    Workers --> Lease["SessionLease / Client Registry"]
+    Lease --> Client["共享 Telegram Client"]
+```
+
+核心原则：
+
+- CLI 和 API 复用同一套业务函数，但 CLI 不需要经过本机 HTTP 转发。
+- FastAPI 路由只负责鉴权、参数解析、调用服务和转换响应。
+- 长期任务统一由 API Server 进程内的 `TaskManager` 管理。
+- 跨进程 Telegram session 冲突统一由 Session Lease 防护。
+- API 不通过 subprocess 调用现有 CLI。
+- Web 不直接读写配置文件或 SQLite。
+
+## 3. 运行模式
+
+### 3.1 独立 CLI 模式
+
+现有命令和语义保持不变：
+
+```sh
+tg-signer run my_sign
+tg-signer run-once my_sign
+tg-signer send-text ...
+tg-signer monitor run my_monitor
+tg-signer automation run my_automation
+```
+
+CLI 继续直接实例化 `UserSigner`、`UserMonitor` 或 `UserAutomation`，不要求 API Server 已启动。
+
+适用场景：
+
+- 现有脚本和定时任务。
+- 临时执行一次命令。
+- 登录、交互式配置和故障恢复。
+- 不需要远程管理的部署。
+
+### 3.2 API Server 模式
+
+新增启动命令：
+
+```sh
+tg-signer serve --host 127.0.0.1 --port 8080
+```
+
+该进程同时运行：
+
+- Uvicorn。
+- FastAPI 应用。
+- `TaskManager`。
+- Telegram Client 注册表。
+- 由 API 启动的 signer、monitor 和 automation 任务。
+
+`serve` 必须通过 `click.pass_obj` 继承全局的 `workdir`、`session_dir`、
+`account`、`proxy`、`session_string` 和 `in_memory` 配置。FastAPI 应通过应用工厂
+创建；`TaskManager` 在 lifespan 中初始化和关闭，Telegram worker 只能在 Uvicorn
+已经运行的事件循环中实例化。
+
+兼容期内可保留 `tg-signer webgui`，使其转调 `serve` 并输出弃用提示；后续主版本再删除。
+
+### 3.3 Web 模式
+
+移除 NiceGUI 后，Web 前端只调用 `/api/v1/*`。
+
+第一阶段可以仅提供 FastAPI `/docs`；如果继续提供图形界面，则使用独立静态前端，并由 FastAPI `StaticFiles` 托管构建产物。前端不包含任务执行逻辑。
+
+## 4. 模块与职责
+
+建议第一阶段保持目录简单：
+
+```text
+tg_signer/
+├── api/
+│   ├── __init__.py
+│   ├── app.py
+│   ├── routes.py
+│   └── schemas.py
+├── services.py
+├── task_manager.py
+├── core.py
+├── automation/
+└── cli/
+```
+
+职责划分：
+
+- `api/app.py`
+  - 创建 FastAPI 应用。
+  - 配置 lifespan、鉴权和异常处理。
+  - 创建并注入 `TaskManager`。
+- `api/routes.py`
+  - 配置、用户、记录、日志、一次性操作和持续任务接口。
+- `api/schemas.py`
+  - API 请求、响应和错误模型。
+- `services.py`
+  - 从 `webui/data.py` 提取与 UI 无关的数据操作。
+  - 复用 `SignConfigV3`、`MonitorConfig` 和现有兼容迁移逻辑。
+- `task_manager.py`
+  - 创建、停止和查询任务型一次性操作及持续任务。
+  - 服务关闭时清理运行中的任务。
+
+随着接口数量增加，再按 `routes/configs.py`、`routes/tasks.py` 等拆分；第一阶段不预先建立过多目录和抽象。
+
+## 5. CLI 保留与新增命令
+
+### 5.1 保留的命令
+
+当前 CLI 功能全部保留，包括：
+
+- 登录、登出。
+- signer 配置、运行和单次运行。
+- 文本、骰子、话题、成员和 Telegram 定时消息。
+- monitor 配置和运行。
+- automation 初始化、校验、导入、导出和运行。
+- 签到记录查询和迁移。
+- 多账户运行。
+- LLM 配置。
+
+这些命令默认继续走本地执行路径。
+
+### 5.2 新增的 Server 控制命令
+
+建议新增明确的命令组：
+
+```sh
+tg-signer server tasks
+tg-signer server start signer my_sign
+tg-signer server start monitor my_monitor
+tg-signer server start automation my_automation
+tg-signer server stop <task_id>
+tg-signer server run-once my_sign
+```
+
+全局或命令组参数：
+
+```text
+--api-url
+--api-token-file
+```
+
+对应环境变量：
+
+```text
+TG_SIGNER_API_URL
+TG_SIGNER_API_TOKEN
+TG_SIGNER_API_TOKEN_FILE
+```
+
+本机客户端未显式配置 Token 时，默认读取 `<workdir>/api.token`。不把明文 Token
+作为推荐的命令行参数，避免进入 shell 历史和进程列表；远程访问优先通过
+`TG_SIGNER_API_TOKEN` 或受限权限的 Token 文件配置。
+
+`server` 命令使用 `httpx2.AsyncClient` 调用 API。依赖包名和导入名均为 `httpx2`：
+
+```python
+import httpx2
+
+async with httpx2.AsyncClient(base_url=api_url) as client:
+    response = await client.get("/api/v1/tasks")
+```
+
+远程请求显式配置 `httpx2.Timeout` 的 connect、read、write 和 pool 超时，以获得
+稳定的 CLI 等待边界。HTTPX2 默认会在网络连续 5 秒无活动后超时，但这不是请求
+总耗时限制；需要限制一次完整调用的墙钟时间时，Python 3.10 兼容实现使用
+`asyncio.wait_for()` 包裹请求或轮询流程。
+
+## 6. TaskManager
+
+### 6.1 数据模型
+
+第一阶段使用简单的内存任务表：
+
+```python
+@dataclass
+class ManagedTask:
+    id: str
+    kind: Literal["signer", "monitor", "automation"]
+    mode: Literal["one_shot", "persistent"]
+    task_name: str
+    account: str
+    status: Literal[
+        "starting", "running", "stopping", "completed", "stopped", "failed"
+    ]
+    asyncio_task: asyncio.Task
+    stop_event: asyncio.Event
+    started_at: datetime
+    finished_at: datetime | None = None
+    result: Any | None = None
+    error: str | None = None
+```
+
+`TaskManager` 提供：
+
+```python
+class TaskManager:
+    async def start(...): ...
+    async def stop(task_id: str): ...
+    def list(self): ...
+    def get(task_id: str): ...
+    async def shutdown(): ...
+```
+
+约束：
+
+- 活跃 Telegram 任务的唯一键为 `(kind, account, task_name)`。
+- 重复启动返回 `409 Conflict`。
+- `stop` 必须等待 worker 完成清理。
+- 一次性任务正常结束进入 `completed`，持续任务被用户停止后进入 `stopped`。
+- 任务异常写入 `failed/error`，不能因后台异常导致 Server 退出；API 只返回清理后的
+  错误信息，完整 traceback 仅写日志。
+- `asyncio.Task` 的 done callback 负责写入终态、结束时间和可序列化结果。
+- 终态只保留最近 200 项且最长保留 24 小时，防止内存任务表持续增长。
+- FastAPI lifespan 关闭时调用 `TaskManager.shutdown()`。
+- 持续任务和异步一次性任务由 `TaskManager` 创建，不使用 FastAPI
+  `BackgroundTasks`。
+- Uvicorn 显式设置 `workers=1`，不暴露 worker 数量参数，也不依赖
+  `WEB_CONCURRENCY` 的默认行为。
+- 生产模式禁用 `reload`；代码重载由开发环境单独使用，不能与真实 Telegram 任务
+  共用 session。
+- worker、Telegram Client 和与事件循环绑定的锁不得在模块导入阶段创建。
+
+### 6.2 一次性操作
+
+一次性操作分成两类：
+
+- `run-once` 可能包含多 Chat、多 Action、AI 调用和等待，固定提交到任务表，返回
+  `202 Accepted + task_id`，远程 CLI 轮询到终态。
+- `send-text`、`send-dice`、查询 topics/members/scheduled messages 等短操作直接
+  等待并返回结果。
+- 批量配置 Telegram 定时消息如果预计超过同步请求边界，同样提交到任务表。
+
+客户端断开连接不能取消已经提交到 `TaskManager` 的任务。同步操作由 Server 设置
+明确的执行超时，超时返回统一错误；任务型操作通过状态接口报告成功或失败。
+
+第一阶段不建立独立的通用 Job Queue。
+
+### 6.3 持续任务
+
+持续任务包括：
+
+- signer 调度循环。
+- monitor。
+- automation。
+
+第一阶段中，“持续”只表示任务运行到用户显式停止或 Server 退出。任务定义和运行
+状态均保存在内存中，Server 重启后由用户或部署脚本重新调用启动接口，不提供
+`restore_on_restart` 参数。
+
+跨重启自动恢复属于后续独立能力。确有需求时再增加 `ManagedTaskStore`，将期望运行
+状态写入 SQLite；不要把运行中的 `asyncio.Task` 或瞬时状态持久化，也不要把相关
+表塞入 `SignRecordStore` 的职责范围。
+
+## 7. Worker 生命周期改造
+
+现有共享 Telegram Client、引用计数、统一限流和 FloodWait 重试继续保留。
+
+为了支持 API 停止持续任务，需要做以下改造：
+
+- `UserMonitor.run()` 和 `UserAutomation.run()` 不再依赖全局 `idle()` 作为唯一等待方式。
+- 持续 worker 接收 `asyncio.Event`，通过 `await stop_event.wait()` 等待停止。
+- worker 注册的所有 Telegram handler 都在 `finally` 中移除。
+- `UserSigner` 的 handler 在进入调度循环前只注册一次，不能在每次 cron 循环中重复
+  添加。
+- worker 创建的 timer/startup 子任务在退出时取消并等待。
+- `TaskManager.stop()` 先设置停止事件，超时后才使用 `asyncio.Task.cancel()`。
+- signer 的长时间 sleep 改为等待“停止事件或下次执行时间”，保证能立即响应正常
+  停止；任务取消仍作为超时兜底。
+- worker 和 Client 只在当前运行事件循环内创建，禁止在 FastAPI 模块全局变量中
+  预先实例化。
+- 清理顺序固定为：通知 worker 停止、等待 worker、取消残留子任务、移除 handler、
+  释放 Client 引用、释放 Session Lease。
+
+API 相关代码不得绕过以下现有封装：
+
+- `BaseUserWorker._call_telegram_api()`。
+- `get_client()`。
+- `get_proxy()`。
+
+## 8. API 草案
+
+### 8.1 健康检查
+
+```text
+GET /api/v1/health/live
+GET /api/v1/health/ready
+```
+
+### 8.2 配置管理
+
+```text
+GET    /api/v1/configs/{kind}
+GET    /api/v1/configs/{kind}/{name}
+PUT    /api/v1/configs/{kind}/{name}
+DELETE /api/v1/configs/{kind}/{name}
+POST   /api/v1/configs/{kind}/{name}/validate
+```
+
+第一阶段 `kind` 支持 `signer|monitor`。Automation 配置支持 JSON/YAML 和独立的解析顺序，应在后续按现有 `UserAutomation` 配置逻辑接入，不能直接套用 signer/monitor 的 `config.json` 路径。
+
+如果对应 `(kind, task_name)` 当前正在运行，`PUT` 和 `DELETE` 返回
+`409 Conflict`。第一阶段不做配置热更新；配置变更只对下一次任务启动生效。
+
+### 8.3 用户、记录和日志
+
+```text
+GET /api/v1/users
+GET /api/v1/users/{user_id}/chats
+GET /api/v1/sign-records
+GET /api/v1/logs
+GET /api/v1/logs/{log_name}?tail=200
+```
+
+签到记录优先读取 SQLite，并继续兼容未迁移的 `sign_record.json`。
+
+### 8.4 任务控制与状态
+
+```text
+GET    /api/v1/tasks
+POST   /api/v1/tasks
+GET    /api/v1/tasks/{task_id}
+POST   /api/v1/tasks/{task_id}/stop
+```
+
+使用显式的 `stop` 动作而不是 `DELETE`，因为停止后的任务记录仍会在保留期内用于
+查询终态和错误信息。停止接口是幂等的：任务已处于终态时返回当前记录，任务不存在
+时返回 `404`。
+
+启动请求示例：
+
+```json
+{
+  "kind": "automation",
+  "task_name": "my_automation",
+  "account": "my_account",
+  "num_of_dialogs": 20
+}
+```
+
+### 8.5 一次性操作
+
+```text
+POST /api/v1/actions/run-once
+POST /api/v1/actions/send-text
+POST /api/v1/actions/send-dice
+GET  /api/v1/actions/topics
+GET  /api/v1/actions/members
+POST /api/v1/actions/schedule-messages
+GET  /api/v1/actions/scheduled-messages
+```
+
+不提供“执行任意 CLI 命令”或“执行任意 Python 函数”的通用接口。
+
+`run-once` 和被转为任务执行的批量操作返回 `202`，响应中的 `task_id` 通过
+`GET /api/v1/tasks/{task_id}` 查询；其余接口同步返回业务结果。
+
+## 9. 配置与数据访问
+
+API Server 的 `workdir` 只能通过启动参数或环境变量指定：
+
+```sh
+tg-signer --workdir .signer serve
+```
+
+客户端不能通过请求切换任意 workdir。
+
+配置写入要求：
+
+- 继续使用 `SignConfigV3.load()`、`MonitorConfig.load()` 等兼容加载链。
+- 保存前完成 Pydantic 校验。
+- 使用临时文件和 `os.replace()` 原子替换。
+- 配置名不得为空、`.`、`..`，不得包含路径分隔符。
+- 解析后的目标路径必须仍位于对应配置根目录。
+
+日志接口要求：
+
+- 客户端只能提交日志列表中的 `log_name`。
+- 不接受任意绝对路径或相对路径。
+- 限制 `tail` 的最大值。
+
+## 10. 进程冲突处理
+
+进程冲突分为“同一工作目录被多个 Server 管理”和“同一 Telegram session 被多个
+进程连接”两类，不能只用一个 `<workdir>/server.lock` 同时表达。
+
+### 10.1 Server 实例锁
+
+Server 在整个 lifespan 内持有 `<workdir>/server.lock`，用于保证同一个 workdir 只有
+一个 API Server 管理配置、记录和任务表。配置写命令发现锁存在时，提示通过 API
+修改；只读取本地配置或签到记录的命令可以继续执行。
+
+### 10.2 Telegram Session Lease
+
+Telegram Client 的跨进程排他键与现有 Client 注册表一致：文件 session 使用
+`(resolved_session_dir, account)`；如果直接使用 session string，则对 session string
+计算不可逆摘要作为键，原文不得写入锁文件或日志。
+
+- 锁文件放在 session 根目录的专用锁目录中，例如
+  `<session_dir>/.tg-signer-locks/<session-key-hash>.lock`，不能放在 workdir 中。
+- Server 中同一 session 的多个任务通过进程内引用计数共享 Lease：第一个任务启动
+  前获取，最后一个任务清理后释放。
+- 独立 CLI 中任何需要创建 Telegram Client 的命令都必须获取同一 Lease，包括
+  login/logout、run/run-once、monitor、automation、消息发送和 Telegram 查询。
+- 获取失败时不得尝试连接，提示用户改用 `tg-signer server ...` 或先停止 Server
+  中使用该 session 的任务。
+- 纯本地的配置、记录和版本查询不需要 Session Lease。
+
+两类锁都使用操作系统文件锁，不使用只记录 PID 的标记文件。进程内再配合引用计数，
+避免同一 Server 中共享 Client 的多个任务互相误释放锁。
+
+## 11. 安全边界
+
+- 默认监听 `127.0.0.1`。
+- 除 `/api/v1/health/live` 和 `/api/v1/health/ready` 外，所有接口在 loopback 和
+  非 loopback 下都必须鉴权。
+- Token 配置优先级为 `TG_SIGNER_API_TOKEN`、`TG_SIGNER_API_TOKEN_FILE`、
+  `<workdir>/api.token`。
+- 前两项都未配置时，Server 首次启动自动生成 `<workdir>/api.token`；文件权限仅允许
+  当前用户读取和写入。如果平台无法保证权限，Server 拒绝启动并提示显式配置。
+- 使用 `Authorization: Bearer <token>`，服务端用 `secrets.compare_digest()` 比较。
+- CORS 默认关闭；启用 Web 时只允许明确配置的来源。
+- `/docs` 和 `/openapi.json` 同样需要鉴权，或允许通过启动配置关闭。
+- 非 loopback 部署必须位于可信私网，或通过反向代理提供 TLS；Bearer Token 不能在
+  不可信网络上通过明文 HTTP 传输。
+- API 响应不返回 session string、OpenAI Key、代理密码或完整服务器文件路径。
+- 不允许 API 修改 `session_dir`、`workdir` 和任意日志路径。
+- 健康检查只返回运行状态和版本，不返回账户、任务、路径或配置详情。
+
+## 12. 依赖调整
+
+建议依赖结构：
+
+```toml
+[project.optional-dependencies]
+api = [
+    "fastapi",
+    "uvicorn",
+]
+```
+
+HTTP 客户端统一使用基础依赖 `httpx2`，不再新增或继续使用 `httpx`。
+
+HTTPX2 迁移必须作为一个原子步骤同步完成：
+
+- 将现有 `import httpx` 和 `from httpx import ...` 全部改为 `httpx2`。
+- 将现有 `httpx.AsyncClient` 等类型和异常改为对应的 `httpx2` 类型。
+- 新增 Server CLI 客户端时直接使用 `httpx2`。
+- 同一代码路径不混用 `httpx` 与 `httpx2` 的 Client、Response 和异常类型。
+- 检查超时、代理、系统 trust store、logger 名称和测试 mock 是否与当前 HTTPX2
+  行为一致。
+- 依赖声明、所有直接导入和对应测试在同一次变更中提交，不能依赖其他包间接安装
+  `httpx` 维持运行。
+
+`serve` 对 FastAPI/Uvicorn 使用延迟导入。未安装 `[api]` 时输出明确提示：
+
+```sh
+python -m pip install -e ".[api]"
+```
+
+NiceGUI 移除后删除：
+
+- `gui = ["nicegui"]`。
+- `tg_signer/webui/app.py`。
+- `tg_signer/webui/interactive.py`。
+- 仅用于 NiceGUI JSON editor 的 schema 清理逻辑。
+
+`webui/data.py` 中仍有价值的数据操作先迁移到 `services.py`，再删除 `webui` 包。
+
+## 13. Docker 与发布
+
+- Docker `webui` target 改为 `api`。
+- 容器启动命令改为 `tg-signer serve --host 0.0.0.0 --port 8080`。
+- API 镜像使用 `-api` 标签。
+- 兼容期内可继续发布 `-webui` 标签，但应指向同一 API 镜像并标记弃用。
+- 容器必须通过环境变量注入 `TG_SIGNER_API_TOKEN`。
+- 健康检查使用 `/api/v1/health/ready`。
+
+## 14. 测试范围
+
+### 14.1 Service 测试
+
+- signer/monitor 配置 CRUD 和旧版本迁移。
+- 非法配置名和路径穿越。
+- SQLite 记录优先及旧 JSON 兼容读取。
+- 日志白名单和 tail 上限。
+
+### 14.2 API 测试
+
+- 健康检查匿名可访问；其他接口覆盖 Token 缺失、错误和正确场景。
+- 请求校验和统一错误结构。
+- 配置、用户、记录和日志接口。
+- 运行中配置的更新和删除返回 `409`。
+- 一次性操作成功、Telegram 异常和超时。
+
+大部分 API 测试直接调用 ASGI 应用，不连接真实 Telegram。另增加一个 Uvicorn
+子进程冒烟测试，覆盖启动、ready、固定单 worker、SIGTERM 和 lifespan 清理。
+
+### 14.3 TaskManager 测试
+
+- 启动、重复启动、停止和异常状态。
+- 一次性任务的 `completed/result/finished_at`。
+- 终态任务按数量和时间清理。
+- worker 停止时 handler 和子任务清理。
+- FastAPI lifespan 关闭时批量清理。
+- 同账户多个任务共享 Client。
+
+### 14.4 CLI 测试
+
+- 现有 CLI 命令行为不变。
+- `serve` 参数正确传给 Uvicorn。
+- `server` 命令使用 `httpx2` 发出正确请求。
+- API 错误正确转换为 CLI 非零退出码和可读提示。
+- `run-once` 等任务型命令正确轮询到终态。
+- Server 实例锁存在时拒绝本地配置写入。
+- Session Lease 存在时，所有需要 Telegram Client 的本地命令都拒绝冲突。
+- 纯本地只读命令不受 Session Lease 影响。
+
+### 14.5 Worker 与进程锁测试
+
+- signer 多次 cron 循环不会重复注册 handler。
+- monitor/automation 停止后移除 handler 并等待所有子任务结束。
+- worker 和 Client 在当前运行事件循环中创建和关闭。
+- 两个不同 workdir 使用相同 `(session_dir, account)` 时仍会发生锁冲突。
+- 同一 Server 内共享 session 的多个任务只持有一个进程级 Lease，最后一个任务退出
+  后才释放。
+
+## 15. 实施顺序
+
+1. 原子完成 HTTPX2 依赖、直接导入和测试迁移。
+2. 从 `webui/data.py` 提取 `services.py`，补齐原子写入和路径安全测试。
+3. 实现 Server 实例锁、Session Lease 及现有 CLI 的冲突检查。
+4. 实现 FastAPI 应用工厂、lifespan、鉴权、健康检查和只读接口。
+5. 实现配置写接口，并定义运行中配置返回 `409`。
+6. 改造 worker 停止和清理机制，实现内存 `TaskManager`。
+7. 增加一次性操作和持续任务 API。
+8. 增加 `serve` 与 `server` CLI 命令及 Uvicorn 进程冒烟测试。
+9. 更新 Docker、README、README_EN 和发布工作流。
+10. 删除 NiceGUI 依赖及 `webui` 页面代码。
+11. 如仍需要图形界面，再增加独立静态 Web 前端。
+
+## 16. 验收标准
+
+- 未启动 API Server 时，当前 CLI 命令仍可独立运行。
+- API Server 运行时可以查询、启动和停止 signer/monitor/automation。
+- API 可以执行单次签到和消息类操作。
+- 一次性任务能区分 `completed`、`stopped` 和 `failed`，并能查询结束时间与结果。
+- Server 关闭后无遗留 Telegram handler、timer task 或未关闭 Client。
+- Server 重启后不自动恢复任务，行为与第一阶段范围一致。
+- 相同 Telegram session 不能被 Server 与独立 CLI 或两个 Server 进程同时使用。
+- 除健康检查外的 API 在 loopback 下也必须通过 Token 鉴权。
+- API 不允许任意 workdir、配置路径或日志路径访问。
+- 项目不再安装或导入 NiceGUI。
+- 项目 HTTP 客户端统一使用 `httpx2`。
+- Ruff、格式化和完整 pytest 测试通过。

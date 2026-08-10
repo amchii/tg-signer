@@ -24,7 +24,7 @@ dependencies = [
     "croniter",
     "json_repair",
     "typing-extensions",
-    "httpx",
+    "httpx2",
 ]
 
 [dependency-groups]
