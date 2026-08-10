@@ -17,15 +17,15 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
   - Check-in: `UserSigner` in `tg_signer/core.py`
   - Automation rule engine: `tg_signer/automation/`
   - Monitoring: `UserMonitor` in `tg_signer/core.py` + `tg_signer/cli/monitor.py`
-  - Optional WebUI: `tg_signer/webui/`
-- For new automation-related features, prefer implementing them in the `automation` subsystem first. `monitor` is still kept and exposed through the CLI/WebUI, but it is no longer the preferred place for new capabilities.
+  - Optional FastAPI/Uvicorn API Server: `tg_signer/api/`
+- For new automation-related features, prefer implementing them in the `automation` subsystem first. `monitor` is still kept and exposed through the CLI/API, but it is no longer the preferred place for new capabilities.
 - The primary storage for check-in records is now SQLite: `<workdir>/data.sqlite3`. `sign_record.json` is only kept for compatibility reads/migration and is no longer the primary write target.
 - Automation configs support `config.json`, `config.yaml`, and `config.yml`. Resolution order is JSON first, then YAML. YAML requires `pyyaml`.
 - LLM configuration supports two sources:
   - Environment variables: `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`
   - Workdir file: `<workdir>/.openai_config.json`
 - The current default model in code is `gpt-4o` (see `tg_signer/ai_tools.py`).
-- The current WebUI manages signer/monitor configs and check-in records; it is not an automation config editor.
+- The API Server runs Telegram tasks in process through `TaskManager`; one workdir permits one single-worker Server process.
 
 ## Key Directories
 - `tg_signer/cli/`: CLI command definitions. The main entry is in `signer.py`; automation and monitor subcommands are in `automation.py` and `monitor.py`.
@@ -36,7 +36,10 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
 - `tg_signer/automation/handlers.py`: Built-in handlers, template rendering, and plugin loading.
 - `tg_signer/automation/models.py`: `Event`, `AutomationContext`, and `RuleStateStore`.
 - `tg_signer/ai_tools.py`: OpenAI configuration and image/text capability wrappers.
-- `tg_signer/webui/`: NiceGUI WebUI; data read/write logic is mainly in `webui/data.py`.
+- `tg_signer/api/`: FastAPI application factory, authentication, schemas, and routes.
+- `tg_signer/services.py`: UI-independent config, user cache, record, and log access.
+- `tg_signer/task_manager.py`: In-memory one-shot and persistent task lifecycle.
+- `tg_signer/locks.py`: Server instance locks and Telegram session leases.
 - `docs/automation_usage.md`: Automation usage documentation.
 - `docs/automation_design.md`: Internal automation design documentation.
 - `tests/`: pytest test suite; there is already coverage for CLI, automation, check-in record migration, and message thread id behavior.
@@ -49,7 +52,7 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
 - Development dependencies are currently defined in `[dependency-groups].dev` in `pyproject.toml`; they are not an optional extra. Do not keep writing this as `.[dev]`.
 - If you need to complete the dev tooling set, make sure at least these are installed: `ruff`, `pytest`, `pytest-asyncio`, `tox`.
 - Optional capability dependencies:
-  - WebUI: `python -m pip install -e ".[gui]"`
+  - API Server: `python -m pip install -e ".[api]"`
   - YAML: `python -m pip install -e ".[yaml]"`
   - Speedup: `python -m pip install -e ".[speedup]"`
 
@@ -86,7 +89,8 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
   - `tg-signer migrate-sign-records`
   - `tg-signer multi-run -a account_a -a account_b <task_name>`
   - `tg-signer llm-config`
-  - `tg-signer webgui`
+  - `tg-signer serve`
+  - `tg-signer server tasks`
 
 ## Config And State Paths
 - The default CLI workdir is `.signer`, overridable via the global `--workdir`.
@@ -123,7 +127,7 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
   - `chat_id` supports both integers and `@username`
   - Multiple commands support `message_thread_id`
   - `run_once` / `send_text` have alias compatibility
-- Confirm WebUI scope before changing it: `webui/data.py` currently only handles `signer` / `monitor` configs and check-in records. Do not assume it already covers `automation`.
+- Keep FastAPI routes thin: shared config, record, user cache, and log operations belong in `services.py`; task lifecycle belongs in `TaskManager`.
 
 ## Security And Privacy
 - Never commit any sessions or sensitive information, for example:
@@ -145,7 +149,7 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
 
 ## User Collaboration Requirements
 - Unless otherwise specified, default to adapting to the language used by the person you are communicating with; if they use Chinese, default to Simplified Chinese.
-- When external dependencies are involved (Telegram, OpenAI, NiceGUI, YAML, third-party notifications, etc.), you must clearly state:
+- When external dependencies are involved (Telegram, OpenAI, FastAPI/Uvicorn, YAML, third-party notifications, etc.), you must clearly state:
   - Whether it is actually integrated right now
   - The runtime prerequisites
   - Which parts are mocks, placeholders, or only locally verifiable

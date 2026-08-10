@@ -1,6 +1,5 @@
 import asyncio
 import json
-import pathlib
 from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
@@ -109,8 +108,7 @@ def test_get_client_caching(tmp_path):
     client3 = get_client(name="other", workdir=tmp_path)
     assert client3 is not client1
 
-    key = str(pathlib.Path(tmp_path).joinpath(name).resolve())
-    assert key in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[client1.key] is client1
 
 
 def test_get_client_isolated_by_workdir(tmp_path):
@@ -119,6 +117,23 @@ def test_get_client_isolated_by_workdir(tmp_path):
 
     assert client1 is not client2
     assert client1.key != client2.key
+
+
+def test_get_client_reuses_same_session_string_across_aliases(tmp_path):
+    client1 = get_client(
+        name="first",
+        workdir=tmp_path / "one",
+        session_string="shared-session",
+        in_memory=True,
+    )
+    client2 = get_client(
+        name="second",
+        workdir=tmp_path / "two",
+        session_string="shared-session",
+        in_memory=True,
+    )
+
+    assert client1 is client2
 
 
 @pytest.mark.parametrize(
@@ -242,8 +257,9 @@ async def test_client_context_manager_reference_counting_and_start_stop(
     assert start_stop_calls.count("start") == 1
     assert start_stop_calls.count("stop") == 1
 
-    # instance should be removed from cache after stop
-    assert key not in core._CLIENT_INSTANCES
+    # Keep the stopped instance cached so later workers in the same Server
+    # process reuse one Client for this Telegram session.
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
@@ -270,7 +286,7 @@ async def test_client_context_manager_ignores_connection_error_during_start(
         assert core._CLIENT_REFS[key] == 1
 
     assert start_calls == 1
-    assert key not in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
@@ -300,7 +316,7 @@ async def test_client_context_manager_ignores_connection_error_during_stop(
         assert core._CLIENT_REFS[key] == 1
 
     assert stop_calls == 1
-    assert key not in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
@@ -1279,6 +1295,9 @@ def test_normal_run_skips_username_resolution_errors_per_chat(signer_factory):
         key = "dummy-app"
 
         def add_handler(self, *_args, **_kwargs):
+            return None
+
+        def remove_handler(self, *_args, **_kwargs):
             return None
 
         async def __aenter__(self):

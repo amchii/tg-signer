@@ -26,15 +26,17 @@ Or install the performance extras:
 pip install "tg-signer[speedup]"
 ```
 
-#### WebUI
-
-`tg-signer` also ships with a WebUI. Install it with:
+Enable YAML configuration support:
 
 ```sh
-pip install "tg-signer[gui]"
+pip install "tg-signer[yaml]"
 ```
 
-![webgui](./assets/webui.jpeg)
+Enable the API Server:
+
+```sh
+pip install "tg-signer[api]"
+```
 
 ### Docker
 
@@ -42,7 +44,7 @@ pip install "tg-signer[gui]"
 
 Two prebuilt images are published on GitHub Container Registry:
 `ghcr.io/amchii/tg-signer:<tag>` (CLI) and
-`ghcr.io/amchii/tg-signer:<tag>-webui` (CLI + WebUI).
+`ghcr.io/amchii/tg-signer:<tag>-api` (CLI + API Server).
 
 #### Local
 
@@ -110,9 +112,10 @@ Commands:
                           already "seen" this `chat_id`
   send-text               Send one text message. Make sure the current session has
                           already "seen" this `chat_id`
+  serve                   Start the FastAPI/Uvicorn API Server
+  server                  Call a running API Server
   version                 Show version
-  webgui                  Start the WebGUI (requires
-                          `pip install "tg-signer[gui]"`)
+  webgui                  Deprecated API Server compatibility command
 ```
 
 Examples:
@@ -134,8 +137,35 @@ tg-signer schedule-messages --crontab '0 0 * * *' --next-times 10 -- -1001680975
 tg-signer schedule-messages --crontab '0 0 * * *' --next-times 3 --message-thread-id 1 -- -1003763902761 hello  # Configure scheduled messages for a group topic
 tg-signer monitor run  # Configure and run personal/group/channel message monitoring and auto reply
 tg-signer multi-run -a account_a -a account_b same_task  # Run 'account_a' and 'account_b' using the same 'same_task' config
-tg-signer webgui --auth-code averycomplexcode  # Start the WebGUI
+TG_SIGNER_API_TOKEN=change-me tg-signer serve  # Start the API Server
+TG_SIGNER_API_TOKEN=change-me tg-signer server tasks  # List managed tasks
 ```
+
+### API Server
+
+The API Server runs check-in, monitoring, and automation tasks in the same process
+with exactly one Uvicorn worker. Existing CLI commands still execute locally and do
+not require the Server; only the `server` command group uses HTTP to manage one-shot
+or persistent Server tasks.
+
+```sh
+export TG_SIGNER_API_TOKEN=change-me
+tg-signer serve --host 127.0.0.1 --port 8080
+
+tg-signer server tasks
+tg-signer server start signer my_sign
+tg-signer server start monitor my_monitor
+tg-signer server start automation my_auto
+tg-signer server run-once my_sign
+tg-signer server stop <task_id>
+```
+
+When neither `TG_SIGNER_API_TOKEN` nor `TG_SIGNER_API_TOKEN_FILE` is set, the first
+start creates `<workdir>/api.token`; the local `server` commands read this file by
+default. Business endpoints, `/docs`, and `/openapi.json` require a Bearer token;
+health endpoints remain anonymous. The default bind address is `127.0.0.1`. Use a
+reverse proxy and HTTPS before exposing it remotely. See the
+[API Server design](./docs/api_server_design.md) for endpoint and security details.
 
 ### Configure a Proxy (Optional)
 

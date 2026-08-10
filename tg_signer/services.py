@@ -1,0 +1,318 @@
+import json
+import os
+import tempfile
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Literal, Optional
+
+from tg_signer.config import BaseJSONConfig, MonitorConfig, SignConfigV3
+from tg_signer.sign_record_store import SignRecordStore
+
+ConfigKind = Literal["signer", "monitor"]
+
+CONFIG_META: dict[ConfigKind, tuple[str, type[BaseJSONConfig]]] = {
+    "signer": ("signs", SignConfigV3),
+    "monitor": ("monitors", MonitorConfig),
+}
+MAX_LOG_TAIL = 2_000
+
+
+@dataclass(frozen=True)
+class ConfigEntry:
+    name: str
+    path: Path
+    updated_from_old: bool
+    payload: dict[str, Any]
+    cfg: BaseJSONConfig
+
+
+@dataclass(frozen=True)
+class UserInfo:
+    user_id: str
+    data: dict[str, Any]
+    latest_chats: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class SignRecord:
+    task: str
+    user_id: Optional[str]
+    records: list[tuple[str, str]]
+    source: Literal["sqlite", "json"]
+
+
+def get_workdir(workdir: Path | str, *, create: bool = False) -> Path:
+    path = Path(workdir).expanduser().resolve()
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def validate_resource_name(name: str) -> str:
+    normalized = name.strip()
+    if not normalized or normalized in {".", ".."}:
+        raise ValueError("名称不能为空或使用 '.'、'..'")
+    if "\x00" in normalized or "/" in normalized or "\\" in normalized:
+        raise ValueError("名称不能包含路径分隔符")
+    if Path(normalized).is_absolute():
+        raise ValueError("名称不能是绝对路径")
+    return normalized
+
+
+def _ensure_within(path: Path, root: Path) -> Path:
+    resolved_root = root.resolve()
+    resolved_path = path.resolve()
+    if not resolved_path.is_relative_to(resolved_root):
+        raise ValueError("目标路径超出允许目录")
+    return resolved_path
+
+
+def config_root(kind: ConfigKind, workdir: Path | str) -> Path:
+    try:
+        directory, _ = CONFIG_META[kind]
+    except KeyError as exc:
+        raise ValueError(f"不支持的配置类型: {kind}") from exc
+    return get_workdir(workdir) / directory
+
+
+def config_path(kind: ConfigKind, name: str, workdir: Path | str) -> Path:
+    safe_name = validate_resource_name(name)
+    root = config_root(kind, workdir)
+    return _ensure_within(root / safe_name / "config.json", root)
+
+
+def list_task_names(kind: ConfigKind, workdir: Path | str) -> list[str]:
+    root = config_root(kind, workdir)
+    if not root.is_dir():
+        return []
+    return sorted(
+        path.name
+        for path in root.iterdir()
+        if path.is_dir() and (path / "config.json").is_file()
+    )
+
+
+def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file_obj:
+            json.dump(payload, file_obj, ensure_ascii=False, indent=2)
+            file_obj.write("\n")
+            file_obj.flush()
+            os.fsync(file_obj.fileno())
+            temp_path = Path(file_obj.name)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
+
+
+def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry:
+    path = config_path(kind, name, workdir)
+    if not path.is_file():
+        raise FileNotFoundError(f"配置不存在: {kind}/{name}")
+    with path.open("r", encoding="utf-8") as file_obj:
+        raw = json.load(file_obj)
+    cfg_cls = CONFIG_META[kind][1]
+    loaded = cfg_cls.load(raw)
+    if loaded is None:
+        raise ValueError(f"无法解析配置: {kind}/{name}")
+    cfg, from_old = loaded
+    if from_old:
+        _atomic_json_write(path, cfg.to_jsonable())
+    return ConfigEntry(
+        name=validate_resource_name(name),
+        path=path,
+        updated_from_old=from_old,
+        payload=cfg.to_jsonable(),
+        cfg=cfg,
+    )
+
+
+def validate_config(
+    kind: ConfigKind,
+    content: dict[str, Any] | str | BaseJSONConfig,
+) -> BaseJSONConfig:
+    cfg_cls = CONFIG_META[kind][1]
+    if isinstance(content, BaseJSONConfig):
+        if not isinstance(content, cfg_cls):
+            raise ValueError(f"配置类型与 {kind} 不匹配")
+        return content
+    data = json.loads(content) if isinstance(content, str) else content
+    loaded = cfg_cls.load(data)
+    if loaded is None:
+        raise ValueError("配置校验失败")
+    return loaded[0]
+
+
+def save_config(
+    kind: ConfigKind,
+    name: str,
+    content: dict[str, Any] | str | BaseJSONConfig,
+    workdir: Path | str,
+) -> ConfigEntry:
+    cfg = validate_config(kind, content)
+    path = config_path(kind, name, workdir)
+    _atomic_json_write(path, cfg.to_jsonable())
+    return ConfigEntry(
+        name=validate_resource_name(name),
+        path=path,
+        updated_from_old=False,
+        payload=cfg.to_jsonable(),
+        cfg=cfg,
+    )
+
+
+def delete_config(kind: ConfigKind, name: str, workdir: Path | str) -> None:
+    path = config_path(kind, name, workdir)
+    if not path.is_file():
+        raise FileNotFoundError(f"配置不存在: {kind}/{name}")
+    path.unlink()
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
+
+
+def load_user_infos(workdir: Path | str) -> list[UserInfo]:
+    users_dir = get_workdir(workdir) / "users"
+    if not users_dir.is_dir():
+        return []
+    users: list[UserInfo] = []
+    for user_dir in sorted(path for path in users_dir.iterdir() if path.is_dir()):
+        me_file = user_dir / "me.json"
+        if not me_file.is_file():
+            continue
+        try:
+            with me_file.open("r", encoding="utf-8") as file_obj:
+                data = json.load(file_obj)
+        except (json.JSONDecodeError, OSError):
+            continue
+        latest_chats: list[dict[str, Any]] = []
+        chats_file = user_dir / "latest_chats.json"
+        if chats_file.is_file():
+            try:
+                with chats_file.open("r", encoding="utf-8") as file_obj:
+                    loaded_chats = json.load(file_obj)
+                if isinstance(loaded_chats, list):
+                    latest_chats = loaded_chats
+            except (json.JSONDecodeError, OSError):
+                pass
+        users.append(
+            UserInfo(
+                user_id=user_dir.name,
+                data=data,
+                latest_chats=latest_chats,
+            )
+        )
+    return users
+
+
+def _legacy_record_target(path: Path, signs_root: Path) -> tuple[str, Optional[str]]:
+    relative_parts = path.relative_to(signs_root).parts
+    task = relative_parts[0]
+    user_id = relative_parts[1] if len(relative_parts) > 2 else None
+    return task, user_id
+
+
+def load_sign_records(workdir: Path | str) -> list[SignRecord]:
+    base = get_workdir(workdir)
+    signs_dir = base / "signs"
+    records: list[SignRecord] = []
+    existing_keys: set[tuple[str, Optional[str]]] = set()
+
+    store = SignRecordStore(base)
+    if store.db_path.is_file():
+        for group in store.list_record_groups():
+            key = (group.task_name, group.user_id)
+            existing_keys.add(key)
+            records.append(
+                SignRecord(
+                    task=group.task_name,
+                    user_id=group.user_id,
+                    records=group.records,
+                    source="sqlite",
+                )
+            )
+
+    if not signs_dir.is_dir():
+        return records
+
+    for record_file in sorted(signs_dir.rglob("sign_record.json")):
+        try:
+            with record_file.open("r", encoding="utf-8") as file_obj:
+                data = json.load(file_obj)
+        except (json.JSONDecodeError, OSError):
+            continue
+        task, user_id = _legacy_record_target(record_file, signs_dir)
+        if (task, user_id) in existing_keys:
+            continue
+        items: Iterable[tuple[str, str]] = (
+            data.items() if isinstance(data, dict) else []
+        )
+        records.append(
+            SignRecord(
+                task=task,
+                user_id=user_id,
+                records=sorted(items, key=lambda item: item[0], reverse=True),
+                source="json",
+            )
+        )
+    return records
+
+
+def tail_file(path: Path, limit: int = 200) -> list[str]:
+    if limit < 1 or limit > MAX_LOG_TAIL:
+        raise ValueError(f"tail 必须在 1..{MAX_LOG_TAIL} 之间")
+    if not path.is_file():
+        raise FileNotFoundError(f"日志不存在: {path.name}")
+
+    buffer: deque[str] = deque()
+    chunk_size = 8192
+    with path.open("rb") as file_obj:
+        file_obj.seek(0, os.SEEK_END)
+        position = file_obj.tell()
+        if position > 0:
+            file_obj.seek(position - 1)
+            if file_obj.read(1) == b"\n":
+                position -= 1
+        leftover = b""
+        while position > 0 and len(buffer) < limit:
+            read_size = min(chunk_size, position)
+            position -= read_size
+            file_obj.seek(position)
+            data = file_obj.read(read_size) + leftover
+            lines = data.split(b"\n")
+            leftover = lines[0]
+            for line in reversed(lines[1:]):
+                buffer.appendleft(line.decode("utf-8", errors="replace").rstrip("\r"))
+                if len(buffer) >= limit:
+                    break
+        if len(buffer) < limit and leftover:
+            buffer.appendleft(leftover.decode("utf-8", errors="replace").rstrip("\r"))
+    return list(buffer)
+
+
+def list_log_names(log_dir: Path | str) -> list[str]:
+    root = Path(log_dir).expanduser().resolve()
+    if not root.is_dir():
+        return []
+    return sorted(path.name for path in root.glob("*.log") if path.is_file())
+
+
+def load_log(log_dir: Path | str, log_name: str, limit: int = 200) -> list[str]:
+    safe_name = validate_resource_name(log_name)
+    root = Path(log_dir).expanduser().resolve()
+    allowed_names = set(list_log_names(root))
+    if safe_name not in allowed_names:
+        raise FileNotFoundError(f"日志不存在: {safe_name}")
+    return tail_file(_ensure_within(root / safe_name, root), limit=limit)

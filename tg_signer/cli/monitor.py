@@ -6,6 +6,7 @@ import click
 from click import Group
 
 from tg_signer.core import UserMonitor
+from tg_signer.locks import ensure_server_not_running
 
 from .signer import tg_signer
 
@@ -70,6 +71,7 @@ def run(obj, task_name, num_of_dialogs):
 @click.argument("task_name", nargs=1, default="my_monitor")
 @click.pass_obj
 def reconfig(obj, task_name):
+    ensure_server_not_running(obj["workdir"])
     signer = UserMonitor(task_name=task_name, workdir=obj["workdir"])
     return signer.reconfig()
 
@@ -102,6 +104,7 @@ def export(obj, task_name: str, file: str = None):
 )
 @click.pass_obj
 def import_(obj, task_name: str, file: str = None):
+    ensure_server_not_running(obj["workdir"])
     monitor = get_monitor(task_name, obj)
     if not file:
         stdin_text = click.get_text_stream("stdin")

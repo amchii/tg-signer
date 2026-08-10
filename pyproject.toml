@@ -36,11 +36,12 @@ dev = [
 ]
 
 [project.optional-dependencies]
+api = [
+    "fastapi",
+    "uvicorn"
+]
 speedup = [
     "tgcrypto"
-]
-gui = [
-    "nicegui"
 ]
 yaml = [
     "pyyaml"

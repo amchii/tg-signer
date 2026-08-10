@@ -1,6 +1,6 @@
 import re
 
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 
 async def sc_send(sendkey, title, desp="", options=None):

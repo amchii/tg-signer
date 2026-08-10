@@ -32,19 +32,18 @@ pip install "tg-signer[speedup]"
 ```sh
 pip install "tg-signer[yaml]"
 ```
-#### WebUI
-tg-signer附带了一个WebUI，安装命令:
-```sh
-pip install "tg-signer[gui]"
-```
 
-![webgui](./assets/webui.jpeg)
+启用 API Server：
+
+```sh
+pip install "tg-signer[api]"
+```
 
 
 ### Docker
 
 #### GitHub Container Registry
-在 GitHub Container Registry 提供了两种预构建镜像：`ghcr.io/amchii/tg-signer:<tag>`（CLI）和 `ghcr.io/amchii/tg-signer:<tag>-webui`（CLI + WebUI）。
+在 GitHub Container Registry 提供了两种预构建镜像：`ghcr.io/amchii/tg-signer:<tag>`（CLI）和 `ghcr.io/amchii/tg-signer:<tag>-api`（CLI + API Server）。
 
 #### 本地
 如果需要自行构建镜像，本地 build 方式仍然保留，见 [docker](./docker) 目录下的 Dockerfile 和 [README](./docker/README.md) 。
@@ -101,8 +100,10 @@ Commands:
   schedule-messages       批量配置Telegram自带的定时发送消息功能
   send-dice               发送一次DICE消息, 请确保当前会话已经"见过"该`chat_id`。...
   send-text               发送一次文本消息, 请确保当前会话已经"见过"该`chat_id`
+  serve                   启动 FastAPI/Uvicorn API Server
+  server                  调用正在运行的 API Server
   version                 Show version
-  webgui                  启动一个WebGUI（需要通过`pip install "tg-signer[gui]"`安装相关依赖）
+  webgui                  已弃用：启动 API Server，请改用 `tg-signer serve`
 
 ```
 
@@ -127,8 +128,33 @@ tg-signer automation init my_auto  # 初始化自动化模板
 tg-signer automation run my_auto  # 运行自动化任务
 tg-signer monitor run  # 配置个人、群组、频道消息监控与自动回复
 tg-signer multi-run -a account_a -a account_b same_task  # 使用'same_task'的配置同时运行'account_a'和'account_b'两个账号
-tg-signer webgui --auth-code averycomplexcode  # 启动一个WebGUI
+TG_SIGNER_API_TOKEN=change-me tg-signer serve  # 启动 API Server
+TG_SIGNER_API_TOKEN=change-me tg-signer server tasks  # 查询 Server 托管任务
 ```
+
+### API Server
+
+API Server 与签到、监控和自动化任务运行在同一个进程，固定使用一个 Uvicorn
+worker。现有 CLI 命令仍直接执行，不要求 Server 已启动；`server` 命令组才会通过
+HTTP 控制 Server 中的一次性或持续任务。
+
+```sh
+export TG_SIGNER_API_TOKEN=change-me
+tg-signer serve --host 127.0.0.1 --port 8080
+
+tg-signer server tasks
+tg-signer server start signer my_sign
+tg-signer server start monitor my_monitor
+tg-signer server start automation my_auto
+tg-signer server run-once my_sign
+tg-signer server stop <task_id>
+```
+
+若未设置 `TG_SIGNER_API_TOKEN` 或 `TG_SIGNER_API_TOKEN_FILE`，首次启动会生成
+`<workdir>/api.token`，本机 `server` 命令默认读取该文件。除健康检查外，业务接口、
+`/docs` 和 `/openapi.json` 都要求 Bearer Token。默认只监听 `127.0.0.1`；暴露到远程
+网络时应同时使用反向代理和 HTTPS。接口与安全边界详见
+[API Server 设计文档](./docs/api_server_design.md)。
 
 ### 自动化规则（automation）
 

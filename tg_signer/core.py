@@ -22,7 +22,7 @@ from typing import (
 )
 from urllib import parse
 
-import httpx
+import httpx2
 from croniter import CroniterBadCronError, croniter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pyrogram import Client as BaseClient
@@ -62,6 +62,7 @@ from tg_signer.config import (
 
 from ._kurigram import SafeGetForumTopics
 from .ai_tools import AITools, OpenAIConfigManager
+from .locks import SessionLease, acquire_session_lease, session_resource_key
 from .notification.server_chan import sc_send
 from .sign_record_store import SignRecordStore
 from .utils import UserInput, get_now, print_to_user
@@ -170,6 +171,7 @@ class Client(SafeGetForumTopics, BaseClient):
         key = kwargs.pop("key", None)
         super().__init__(name, *args, **kwargs)
         self.key = key or str(pathlib.Path(self.workdir).joinpath(self.name).resolve())
+        self._session_lease: SessionLease | None = None
         if self.in_memory and not self.session_string:
             self.load_session_string()
             self.storage = SQLiteStorage(
@@ -185,12 +187,21 @@ class Client(SafeGetForumTopics, BaseClient):
             lock = asyncio.Lock()
             _CLIENT_ASYNC_LOCKS[self.key] = lock
         async with lock:
-            _CLIENT_REFS[self.key] += 1
-            if _CLIENT_REFS[self.key] == 1:
+            if _CLIENT_REFS[self.key] == 0:
+                lease = acquire_session_lease(
+                    self.workdir,
+                    self.name,
+                    self.session_string,
+                )
                 try:
                     await self.start()
                 except ConnectionError:
                     pass
+                except BaseException:
+                    lease.release()
+                    raise
+                self._session_lease = lease
+            _CLIENT_REFS[self.key] += 1
             return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -204,7 +215,10 @@ class Client(SafeGetForumTopics, BaseClient):
                     await self.stop()
                 except ConnectionError:
                     pass
-                _CLIENT_INSTANCES.pop(self.key, None)
+                finally:
+                    if self._session_lease is not None:
+                        self._session_lease.release()
+                        self._session_lease = None
 
     @property
     def session_string_file(self):
@@ -258,7 +272,7 @@ def get_client(
 ) -> Client:
     proxy = proxy or get_proxy()
     api_id, api_hash = get_api_config()
-    key = str(pathlib.Path(workdir).joinpath(name).resolve())
+    key = session_resource_key(workdir, name, session_string)
     if key in _CLIENT_INSTANCES:
         return _CLIENT_INSTANCES[key]
     client = Client(
@@ -322,6 +336,36 @@ class BaseUserWorker(Generic[ConfigT]):
         self.user: Optional[User] = None
         self._config = None
         self.context = self.ensure_ctx()
+
+    def session_lease(self) -> SessionLease:
+        return acquire_session_lease(
+            self._session_dir,
+            self._account,
+            self.app.session_string,
+        )
+
+    @staticmethod
+    async def sleep_or_stop(
+        stop_event: asyncio.Event | None,
+        seconds: float,
+    ) -> bool:
+        if stop_event is None:
+            await asyncio.sleep(max(0, seconds))
+            return False
+        if stop_event.is_set():
+            return True
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=max(0, seconds))
+        except asyncio.TimeoutError:
+            return False
+        return True
+
+    @staticmethod
+    async def wait_until_stopped(stop_event: asyncio.Event | None) -> None:
+        if stop_event is None:
+            await idle()
+        else:
+            await stop_event.wait()
 
     def ensure_ctx(self):
         return {}
@@ -542,16 +586,17 @@ class BaseUserWorker(Generic[ConfigT]):
 
     async def logout(self):
         self.log("开始登出...")
-        is_authorized = await self.app.connect()
-        if not is_authorized:
-            await self.app.storage.delete()
+        with self.session_lease():
+            is_authorized = await self.app.connect()
+            if not is_authorized:
+                await self.app.storage.delete()
+                _LOGIN_USERS.pop(self.app.key, None)
+                self.user = None
+                return None
+            result = await self.app.log_out()
             _LOGIN_USERS.pop(self.app.key, None)
             self.user = None
-            return None
-        result = await self.app.log_out()
-        _LOGIN_USERS.pop(self.app.key, None)
-        self.user = None
-        return result
+            return result
 
     async def send_message(
         self,
@@ -641,17 +686,19 @@ class BaseUserWorker(Generic[ConfigT]):
     async def list_members(
         self, chat_id: Union[int, str], query: str = "", admin=False, limit=10
     ):
+        users = []
         async with self.app:
             async for member in self.search_members(chat_id, query, admin, limit):
-                print_to_user(
-                    User(
-                        id=member.user.id,
-                        username=member.user.username,
-                        first_name=member.user.first_name,
-                        last_name=member.user.last_name,
-                        is_bot=member.user.is_bot,
-                    )
+                user = User(
+                    id=member.user.id,
+                    username=member.user.username,
+                    first_name=member.user.first_name,
+                    last_name=member.user.last_name,
+                    is_bot=member.user.is_bot,
                 )
+                users.append(user)
+                print_to_user(user)
+        return users
 
     async def get_forum_topics(self, chat_id: Union[int, str], limit: int = 20):
         topics = []
@@ -1000,26 +1047,48 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             await asyncio.sleep(chat.action_interval)
 
     async def run(
-        self, num_of_dialogs=20, only_once: bool = False, force_rerun: bool = False
+        self,
+        num_of_dialogs=20,
+        only_once: bool = False,
+        force_rerun: bool = False,
+        stop_event: asyncio.Event | None = None,
     ):
-        if self.app.in_memory or self.app.session_string:
-            return await self.in_memory_run(
-                num_of_dialogs, only_once=only_once, force_rerun=force_rerun
+        with self.session_lease():
+            if self.app.in_memory or self.app.session_string:
+                return await self.in_memory_run(
+                    num_of_dialogs,
+                    only_once=only_once,
+                    force_rerun=force_rerun,
+                    stop_event=stop_event,
+                )
+            return await self.normal_run(
+                num_of_dialogs,
+                only_once=only_once,
+                force_rerun=force_rerun,
+                stop_event=stop_event,
             )
-        return await self.normal_run(
-            num_of_dialogs, only_once=only_once, force_rerun=force_rerun
-        )
 
     async def in_memory_run(
-        self, num_of_dialogs=20, only_once: bool = False, force_rerun: bool = False
+        self,
+        num_of_dialogs=20,
+        only_once: bool = False,
+        force_rerun: bool = False,
+        stop_event: asyncio.Event | None = None,
     ):
         async with self.app:
             await self.normal_run(
-                num_of_dialogs, only_once=only_once, force_rerun=force_rerun
+                num_of_dialogs,
+                only_once=only_once,
+                force_rerun=force_rerun,
+                stop_event=stop_event,
             )
 
     async def normal_run(
-        self, num_of_dialogs=20, only_once: bool = False, force_rerun: bool = False
+        self,
+        num_of_dialogs=20,
+        only_once: bool = False,
+        force_rerun: bool = False,
+        stop_event: asyncio.Event | None = None,
     ):
         if self.user is None:
             await self.login(num_of_dialogs, print_chat=True)
@@ -1062,36 +1131,46 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 return False
             return True
 
-        while True:
-            self.log(f"为以下Chat添加消息回调处理函数：{chat_ids}")
-            self.app.add_handler(
-                MessageHandler(self.on_message, filters.chat(chat_ids))
-            )
-            self.app.add_handler(
-                EditedMessageHandler(self.on_edited_message, filters.chat(chat_ids))
-            )
-            try:
-                async with self.app:
-                    now = get_now()
-                    self.log(f"当前时间: {now}")
-                    now_date_str = str(now.date())
-                    self.context = self.ensure_ctx()
-                    if need_sign(now_date_str):
-                        await sign_once()
+        self.log(f"为以下Chat添加消息回调处理函数：{chat_ids}")
+        message_handler = MessageHandler(self.on_message, filters.chat(chat_ids))
+        edited_handler = EditedMessageHandler(
+            self.on_edited_message,
+            filters.chat(chat_ids),
+        )
+        self.app.add_handler(message_handler)
+        self.app.add_handler(edited_handler)
+        try:
+            while stop_event is None or not stop_event.is_set():
+                try:
+                    async with self.app:
+                        now = get_now()
+                        self.log(f"当前时间: {now}")
+                        now_date_str = str(now.date())
+                        self.context = self.ensure_ctx()
+                        if need_sign(now_date_str):
+                            await sign_once()
 
-            except (OSError, errors.Unauthorized) as e:
-                logger.exception(e)
-                await asyncio.sleep(30)
-                continue
+                except (OSError, errors.Unauthorized) as e:
+                    logger.exception(e)
+                    if await self.sleep_or_stop(stop_event, 30):
+                        break
+                    continue
 
-            if only_once:
-                break
-            cron_it = croniter(self._validate_sign_at(config.sign_at), now)
-            next_run: datetime = cron_it.next(datetime) + timedelta(
-                seconds=random.randint(0, int(config.random_seconds))
-            )
-            self.log(f"下次运行时间: {next_run}")
-            await asyncio.sleep((next_run - now).total_seconds())
+                if only_once:
+                    break
+                cron_it = croniter(self._validate_sign_at(config.sign_at), now)
+                next_run: datetime = cron_it.next(datetime) + timedelta(
+                    seconds=random.randint(0, int(config.random_seconds))
+                )
+                self.log(f"下次运行时间: {next_run}")
+                if await self.sleep_or_stop(
+                    stop_event,
+                    (next_run - now).total_seconds(),
+                ):
+                    break
+        finally:
+            self.app.remove_handler(message_handler)
+            self.app.remove_handler(edited_handler)
 
     async def run_once(self, num_of_dialogs):
         return await self.run(num_of_dialogs, only_once=True, force_rerun=True)
@@ -1107,7 +1186,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         if self.user is None:
             await self.login(print_chat=False)
         async with self.app:
-            await self.send_message(
+            return await self.send_message(
                 chat_id,
                 text,
                 delete_after,
@@ -1126,7 +1205,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         if self.user is None:
             await self.login(print_chat=False)
         async with self.app:
-            await self.send_dice(
+            return await self.send_dice(
                 chat_id,
                 emoji,
                 delete_after,
@@ -1402,6 +1481,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             )
             for message in messages:
                 print_to_user(f"{message.date}: {message.text}")
+            return messages
 
 
 class UserMonitor(BaseUserWorker[MonitorConfig]):
@@ -1584,7 +1664,7 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
         headers = f.headers or {}
         headers.update({"Content-Type": "application/json"})
         content = str(message).encode("utf-8")
-        async with httpx.AsyncClient() as client:
+        async with httpx2.AsyncClient() as client:
             await client.post(
                 str(f.url),
                 content=content,
@@ -1656,20 +1736,30 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
             )
         return send_text
 
-    async def run(self, num_of_dialogs=20):
-        if self.user is None:
-            await self.login(num_of_dialogs, print_chat=True)
+    async def run(
+        self,
+        num_of_dialogs=20,
+        stop_event: asyncio.Event | None = None,
+    ):
+        with self.session_lease():
+            if self.user is None:
+                await self.login(num_of_dialogs, print_chat=True)
 
-        cfg = self.load_config(self.cfg_cls)
-        if cfg.requires_ai:
-            self.ensure_ai_cfg()
+            cfg = self.load_config(self.cfg_cls)
+            if cfg.requires_ai:
+                self.ensure_ai_cfg()
 
-        self.app.add_handler(
-            MessageHandler(self.on_message, filters.text & filters.chat(cfg.chat_ids)),
-        )
-        async with self.app:
-            self.log("开始监控...")
-            await idle()
+            handler = MessageHandler(
+                self.on_message,
+                filters.text & filters.chat(cfg.chat_ids),
+            )
+            self.app.add_handler(handler)
+            try:
+                async with self.app:
+                    self.log("开始监控...")
+                    await self.wait_until_stopped(stop_event)
+            finally:
+                self.app.remove_handler(handler)
 
 
 class _UDPProtocol(asyncio.DatagramProtocol):

@@ -1,0 +1,278 @@
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Literal
+from uuid import uuid4
+
+TaskKind = Literal["signer", "monitor", "automation"]
+TaskMode = Literal["one_shot", "persistent"]
+TaskStatus = Literal[
+    "starting",
+    "running",
+    "stopping",
+    "completed",
+    "stopped",
+    "failed",
+]
+TERMINAL_STATUSES: set[TaskStatus] = {"completed", "stopped", "failed"}
+
+logger = logging.getLogger("tg-signer")
+
+
+class TaskConflictError(RuntimeError):
+    pass
+
+
+class TaskNotFoundError(KeyError):
+    pass
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    kind: TaskKind
+    mode: TaskMode
+    task_name: str
+    account: str
+    num_of_dialogs: int = 20
+    options: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def active_key(self) -> tuple[TaskKind, str, str]:
+        return self.kind, self.account, self.task_name
+
+
+@dataclass
+class ManagedTask:
+    id: str
+    spec: TaskSpec
+    status: TaskStatus
+    stop_event: asyncio.Event
+    started_at: datetime
+    asyncio_task: asyncio.Task[Any] | None = None
+    finished_at: datetime | None = None
+    result: Any = None
+    error: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.status not in TERMINAL_STATUSES
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.spec.kind,
+            "mode": self.spec.mode,
+            "task_name": self.spec.task_name,
+            "account": self.spec.account,
+            "num_of_dialogs": self.spec.num_of_dialogs,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "result": self.result,
+            "error": self.error,
+        }
+
+
+TaskRunner = Callable[[TaskSpec, asyncio.Event], Awaitable[Any]]
+
+
+class TaskManager:
+    def __init__(
+        self,
+        runner: TaskRunner,
+        *,
+        stop_timeout: float = 10.0,
+        retention: timedelta = timedelta(hours=24),
+        max_terminal_tasks: int = 200,
+    ) -> None:
+        self._runner = runner
+        self._stop_timeout = stop_timeout
+        self._retention = retention
+        self._max_terminal_tasks = max_terminal_tasks
+        self._tasks: dict[str, ManagedTask] = {}
+        self._active_keys: dict[tuple[TaskKind, str, str], str] = {}
+        self._lock = asyncio.Lock()
+        self._shutting_down = False
+
+    async def start(self, spec: TaskSpec) -> ManagedTask:
+        async with self._lock:
+            if self._shutting_down:
+                raise RuntimeError("TaskManager 正在关闭")
+            self._prune_locked()
+            existing_id = self._active_keys.get(spec.active_key)
+            if existing_id is not None:
+                raise TaskConflictError(
+                    "任务已在运行: "
+                    f"kind={spec.kind}, account={spec.account}, "
+                    f"task_name={spec.task_name}, task_id={existing_id}"
+                )
+            managed = ManagedTask(
+                id=uuid4().hex,
+                spec=spec,
+                status="starting",
+                stop_event=asyncio.Event(),
+                started_at=datetime.now(timezone.utc),
+            )
+            self._tasks[managed.id] = managed
+            self._active_keys[spec.active_key] = managed.id
+            managed.asyncio_task = asyncio.create_task(
+                self._run(managed),
+                name=f"tg-signer:{spec.kind}:{spec.account}:{spec.task_name}",
+            )
+            return managed
+
+    async def _run(self, managed: ManagedTask) -> None:
+        managed.status = "running"
+        try:
+            managed.result = await self._runner(managed.spec, managed.stop_event)
+        except asyncio.CancelledError:
+            managed.status = "stopped"
+        except BaseException as exc:  # noqa: BLE001
+            managed.status = "failed"
+            managed.error = f"{type(exc).__name__}: {exc}"
+            logger.exception(
+                "托管任务异常: task_id=%s kind=%s account=%s task_name=%s",
+                managed.id,
+                managed.spec.kind,
+                managed.spec.account,
+                managed.spec.task_name,
+            )
+        else:
+            managed.status = "stopped" if managed.stop_event.is_set() else "completed"
+        finally:
+            managed.finished_at = datetime.now(timezone.utc)
+            async with self._lock:
+                self._active_keys.pop(managed.spec.active_key, None)
+
+    async def stop(self, task_id: str) -> ManagedTask:
+        async with self._lock:
+            managed = self._tasks.get(task_id)
+            if managed is None:
+                raise TaskNotFoundError(task_id)
+            if not managed.active:
+                return managed
+            managed.status = "stopping"
+            managed.stop_event.set()
+            asyncio_task = managed.asyncio_task
+
+        if asyncio_task is None:
+            return managed
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(asyncio_task),
+                timeout=self._stop_timeout,
+            )
+        except asyncio.TimeoutError:
+            asyncio_task.cancel()
+            await asyncio.gather(asyncio_task, return_exceptions=True)
+        return managed
+
+    async def get(self, task_id: str) -> ManagedTask:
+        async with self._lock:
+            self._prune_locked()
+            managed = self._tasks.get(task_id)
+            if managed is None:
+                raise TaskNotFoundError(task_id)
+            return managed
+
+    async def list(self) -> list[ManagedTask]:
+        async with self._lock:
+            self._prune_locked()
+            return sorted(
+                self._tasks.values(),
+                key=lambda item: item.started_at,
+                reverse=True,
+            )
+
+    async def has_active_config(self, kind: TaskKind, task_name: str) -> bool:
+        async with self._lock:
+            return any(
+                key_kind == kind and key_task_name == task_name
+                for key_kind, _account, key_task_name in self._active_keys
+            )
+
+    async def shutdown(self) -> None:
+        async with self._lock:
+            self._shutting_down = True
+            task_ids = [task.id for task in self._tasks.values() if task.active]
+        await asyncio.gather(
+            *(self.stop(task_id) for task_id in task_ids),
+            return_exceptions=True,
+        )
+
+    def _prune_locked(self) -> None:
+        now = datetime.now(timezone.utc)
+        terminal = sorted(
+            (
+                task
+                for task in self._tasks.values()
+                if not task.active and task.finished_at is not None
+            ),
+            key=lambda item: item.finished_at or item.started_at,
+            reverse=True,
+        )
+        keep_ids = {
+            task.id
+            for index, task in enumerate(terminal)
+            if index < self._max_terminal_tasks
+            and now - (task.finished_at or task.started_at) <= self._retention
+        }
+        for task in terminal:
+            if task.id not in keep_ids:
+                self._tasks.pop(task.id, None)
+
+
+@dataclass(frozen=True)
+class WorkerRuntime:
+    workdir: Path
+    session_dir: Path
+    proxy: dict[str, Any] | None = None
+    session_string: str | None = None
+    in_memory: bool = False
+
+    async def run(self, spec: TaskSpec, stop_event: asyncio.Event) -> Any:
+        common = {
+            "task_name": spec.task_name,
+            "account": spec.account,
+            "proxy": self.proxy,
+            "session_dir": self.session_dir,
+            "workdir": self.workdir,
+            "session_string": self.session_string,
+            "in_memory": self.in_memory,
+            "loop": asyncio.get_running_loop(),
+        }
+        if spec.kind == "signer":
+            from tg_signer.core import UserSigner
+
+            worker = UserSigner(**common)
+            if spec.options.get("action") == "schedule_messages":
+                action = spec.options["payload"]
+                return await worker.schedule_messages(
+                    action["chat_id"],
+                    action["text"],
+                    action["crontab"],
+                    action["next_times"],
+                    action["random_seconds"],
+                    message_thread_id=action.get("message_thread_id"),
+                )
+            return await worker.run(
+                spec.num_of_dialogs,
+                only_once=spec.mode == "one_shot",
+                force_rerun=spec.mode == "one_shot",
+                stop_event=stop_event,
+            )
+        if spec.mode != "persistent":
+            raise ValueError(f"{spec.kind} 不支持一次性运行模式")
+        if spec.kind == "monitor":
+            from tg_signer.core import UserMonitor
+
+            worker = UserMonitor(**common)
+            return await worker.run(spec.num_of_dialogs, stop_event=stop_event)
+        if spec.kind == "automation":
+            from tg_signer.automation import UserAutomation
+
+            worker = UserAutomation(**common)
+            return await worker.run(spec.num_of_dialogs, stop_event=stop_event)
+        raise ValueError(f"不支持的任务类型: {spec.kind}")

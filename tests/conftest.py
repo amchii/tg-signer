@@ -5,6 +5,7 @@ from tg_signer.core import UserSigner
 
 def _clear_core_client_state():
     import tg_signer.core as core
+    from tg_signer.locks import SESSION_LEASES
 
     core._CLIENT_INSTANCES.clear()
     core._CLIENT_REFS.clear()
@@ -13,6 +14,7 @@ def _clear_core_client_state():
     core._LOGIN_USERS.clear()
     core._API_ASYNC_LOCKS.clear()
     core._API_LAST_CALL_AT.clear()
+    SESSION_LEASES.clear()
 
 
 @pytest.fixture(autouse=True)
