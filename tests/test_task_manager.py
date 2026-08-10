@@ -8,6 +8,7 @@ from tg_signer.task_manager import (
     TaskManager,
     TaskNotFoundError,
     TaskSpec,
+    TaskStopTimeoutError,
     WorkerRuntime,
 )
 
@@ -101,6 +102,43 @@ async def test_stop_cancels_runner_after_timeout():
 
     assert task.status == "stopped"
     assert task.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_stop_timeout_also_bounds_cancellation_cleanup():
+    cleanup_release = asyncio.Event()
+
+    async def runner(_spec, _stop_event):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await cleanup_release.wait()
+
+    manager = TaskManager(
+        runner,
+        stop_timeout=0.01,
+        cancel_timeout=0.01,
+    )
+    task = await manager.start(
+        TaskSpec(
+            kind="signer",
+            mode="persistent",
+            task_name="daily",
+            account="acct",
+        )
+    )
+    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+
+    with pytest.raises(TaskStopTimeoutError, match="任务取消清理超时"):
+        await manager.stop(task.id)
+
+    assert loop.time() - started_at < 0.1
+    assert task.status == "stopping"
+    cleanup_release.set()
+    await task.asyncio_task
+    assert task.status == "stopped"
 
 
 @pytest.mark.asyncio

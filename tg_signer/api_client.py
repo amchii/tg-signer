@@ -23,8 +23,11 @@ class ApiClientError(RuntimeError):
 
 def load_client_token(workdir: Path | str, token_file: Path | str | None) -> str:
     env_token = os.environ.get("TG_SIGNER_API_TOKEN")
-    if env_token:
-        return env_token.strip()
+    if env_token is not None:
+        env_token = env_token.strip()
+        if not env_token:
+            raise ApiClientError("环境变量 TG_SIGNER_API_TOKEN 不能为空")
+        return env_token
     env_file = os.environ.get("TG_SIGNER_API_TOKEN_FILE")
     path = Path(token_file or env_file or Path(workdir) / "api.token")
     path = path.expanduser().resolve()

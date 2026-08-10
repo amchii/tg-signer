@@ -28,6 +28,7 @@ from tg_signer.task_manager import (
     TaskManager,
     TaskNotFoundError,
     TaskSpec,
+    TaskStopTimeoutError,
 )
 
 from .schemas import (
@@ -83,7 +84,17 @@ def _service_error(exc: Exception) -> ApiError:
 
 
 def _account(value: str | None, default: str) -> str:
-    return validate_resource_name(value or default)
+    try:
+        return validate_resource_name(value or default)
+    except ValueError as exc:
+        raise _service_error(exc) from exc
+
+
+def _chat_id(value: str):
+    try:
+        return parse_chat_id_or_username(value)
+    except ValueError as exc:
+        raise _service_error(exc) from exc
 
 
 def _signer(request: Request, account: str | None, task_name: str = "api-action"):
@@ -209,7 +220,10 @@ async def users(request: Request):
 
 @api_router.get("/users/{user_id}/chats", response_model=list[dict[str, Any]])
 async def user_chats(user_id: str, request: Request):
-    safe_user_id = validate_resource_name(user_id)
+    try:
+        safe_user_id = validate_resource_name(user_id)
+    except ValueError as exc:
+        raise _service_error(exc) from exc
     for user in load_user_infos(_settings(request).workdir):
         if user.user_id == safe_user_id:
             return user.latest_chats
@@ -304,6 +318,8 @@ async def stop_task(task_id: str, request: Request):
         task = await _manager(request).stop(task_id)
     except TaskNotFoundError:
         raise ApiError(404, "task_not_found", f"任务不存在: {task_id}")
+    except TaskStopTimeoutError as exc:
+        raise ApiError(504, "task_stop_timeout", str(exc))
     return _task_response(task)
 
 
@@ -327,6 +343,8 @@ async def run_once(payload: RunOnceRequest, request: Request):
         )
     except TaskConflictError as exc:
         raise ApiError(409, "task_conflict", str(exc))
+    except ApiError:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise _service_error(exc)
     return _task_response(task)
@@ -371,7 +389,7 @@ async def topics(
 ):
     worker = _signer(request, account)
     result = await _with_timeout(
-        worker.list_topics(parse_chat_id_or_username(chat_id), limit=limit),
+        worker.list_topics(_chat_id(chat_id), limit=limit),
         _settings(request).request_timeout,
     )
     return {"topics": _jsonable(result)}
@@ -389,7 +407,7 @@ async def members(
     worker = _signer(request, account)
     result = await _with_timeout(
         worker.list_members(
-            parse_chat_id_or_username(chat_id),
+            _chat_id(chat_id),
             query,
             admin=admin,
             limit=limit,
@@ -446,7 +464,7 @@ async def scheduled_messages(
 ):
     worker = _signer(request, account)
     result = await _with_timeout(
-        worker.get_schedule_messages(parse_chat_id_or_username(chat_id)),
+        worker.get_schedule_messages(_chat_id(chat_id)),
         _settings(request).request_timeout,
     )
     return {"messages": _jsonable(result)}

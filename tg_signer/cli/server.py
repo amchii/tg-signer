@@ -110,10 +110,13 @@ tg_server: Group
 
 
 def _client(obj: dict[str, Any]) -> ApiClient:
-    token = load_client_token(
-        obj["workdir"],
-        obj.get("server_api_token_file"),
-    )
+    try:
+        token = load_client_token(
+            obj["workdir"],
+            obj.get("server_api_token_file"),
+        )
+    except ApiClientError as exc:
+        raise click.ClickException(f"API 请求失败: {exc}") from exc
     network_timeout = obj["server_request_timeout"]
     return ApiClient(
         ApiClientConfig(
@@ -203,8 +206,11 @@ def run_once(
     if wait:
         final_task = _run(client.wait_for_task(task["id"]))
         _print_task(final_task)
-        if final_task["status"] == "failed":
-            raise click.ClickException(final_task.get("error") or "任务执行失败")
+        if final_task["status"] != "completed":
+            message = final_task.get("error") or (
+                "任务已停止" if final_task["status"] == "stopped" else "任务执行失败"
+            )
+            raise click.ClickException(message)
 
 
 def deprecated_webgui(

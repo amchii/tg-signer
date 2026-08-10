@@ -113,6 +113,37 @@ def test_server_run_once_waits_for_terminal_state(monkeypatch):
     assert "task-id | completed" in result.output
 
 
+def test_server_run_once_stopped_is_nonzero(monkeypatch):
+    class FakeClient:
+        async def request(self, method, path, **kwargs):
+            return {
+                "id": "task-id",
+                "status": "starting",
+                "kind": "signer",
+                "task_name": "daily",
+                "account": "acct",
+            }
+
+        async def wait_for_task(self, task_id):
+            return {
+                "id": task_id,
+                "status": "stopped",
+                "kind": "signer",
+                "task_name": "daily",
+                "account": "acct",
+                "finished_at": "now",
+            }
+
+    monkeypatch.setattr(server_cli, "_client", lambda obj: FakeClient())
+    result = CliRunner().invoke(
+        server_cli.tg_signer,
+        ["server", "run-once", "daily"],
+    )
+
+    assert result.exit_code == 1
+    assert "任务已停止" in result.output
+
+
 def test_deprecated_webgui_delegates_to_server(monkeypatch):
     captured = {}
 
@@ -156,6 +187,32 @@ def test_client_token_priority(monkeypatch, tmp_path):
 
     monkeypatch.setenv("TG_SIGNER_API_TOKEN", "environment")
     assert load_client_token(tmp_path, explicit_file) == "environment"
+
+
+def test_missing_client_token_is_readable_click_error(monkeypatch, tmp_path):
+    monkeypatch.delenv("TG_SIGNER_API_TOKEN", raising=False)
+    monkeypatch.delenv("TG_SIGNER_API_TOKEN_FILE", raising=False)
+
+    result = CliRunner().invoke(
+        server_cli.tg_signer,
+        ["--workdir", str(tmp_path), "server", "tasks"],
+    )
+
+    assert result.exit_code == 1
+    assert "Error: API 请求失败: 无法读取 API Token 文件" in result.output
+    assert not isinstance(result.exception, ApiClientError)
+
+
+def test_empty_environment_client_token_is_rejected(monkeypatch, tmp_path):
+    monkeypatch.setenv("TG_SIGNER_API_TOKEN", "   ")
+
+    result = CliRunner().invoke(
+        server_cli.tg_signer,
+        ["--workdir", str(tmp_path), "server", "tasks"],
+    )
+
+    assert result.exit_code == 1
+    assert "TG_SIGNER_API_TOKEN 不能为空" in result.output
 
 
 def test_api_client_uses_httpx2_bearer_and_explicit_timeouts(monkeypatch):

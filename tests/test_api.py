@@ -11,7 +11,11 @@ from tg_signer.api import ApiSettings, create_app
 from tg_signer.api.security import resolve_api_token
 from tg_signer.locks import server_instance_lock
 from tg_signer.sign_record_store import SignRecordStore
-from tg_signer.task_manager import WorkerRuntime
+from tg_signer.task_manager import (
+    TaskManager,
+    TaskStopTimeoutError,
+    WorkerRuntime,
+)
 
 TOKEN = "test-api-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -285,6 +289,37 @@ def test_validation_errors_use_uniform_shape(api_client):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
     assert json.dumps(response.json())
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/actions/topics?chat_id=plain-name",
+        "/api/v1/actions/members?chat_id=plain-name",
+        "/api/v1/actions/scheduled-messages?chat_id=plain-name",
+        "/api/v1/actions/topics?chat_id=%40room&account=..%2Fescape",
+        "/api/v1/users/%5Cescape/chats",
+    ],
+)
+def test_invalid_get_parameters_return_422(api_client, path):
+    response = api_client.get(path, headers=AUTH)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_data"
+
+
+def test_task_stop_cleanup_timeout_returns_504(api_settings, monkeypatch):
+    async def timeout(_self, _task_id):
+        raise TaskStopTimeoutError("任务取消清理超时: task_id=task-id")
+
+    monkeypatch.setattr(TaskManager, "stop", timeout)
+    app = create_app(api_settings)
+
+    with TestClient(app) as client:
+        response = client.post("/api/v1/tasks/task-id/stop", headers=AUTH)
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "task_stop_timeout"
 
 
 def test_lifespan_initialization_failure_releases_server_lock(

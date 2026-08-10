@@ -29,6 +29,10 @@ class TaskNotFoundError(KeyError):
     pass
 
 
+class TaskStopTimeoutError(TimeoutError):
+    pass
+
+
 @dataclass(frozen=True)
 class TaskSpec:
     kind: TaskKind
@@ -84,11 +88,15 @@ class TaskManager:
         runner: TaskRunner,
         *,
         stop_timeout: float = 10.0,
+        cancel_timeout: float | None = None,
         retention: timedelta = timedelta(hours=24),
         max_terminal_tasks: int = 200,
     ) -> None:
         self._runner = runner
         self._stop_timeout = stop_timeout
+        self._cancel_timeout = (
+            stop_timeout if cancel_timeout is None else cancel_timeout
+        )
         self._retention = retention
         self._max_terminal_tasks = max_terminal_tasks
         self._tasks: dict[str, ManagedTask] = {}
@@ -166,7 +174,16 @@ class TaskManager:
             )
         except asyncio.TimeoutError:
             asyncio_task.cancel()
-            await asyncio.gather(asyncio_task, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(asyncio_task),
+                    timeout=self._cancel_timeout,
+                )
+            except asyncio.TimeoutError as exc:
+                message = f"任务取消清理超时: task_id={task_id}"
+                managed.error = message
+                logger.error(message)
+                raise TaskStopTimeoutError(message) from exc
         return managed
 
     async def get(self, task_id: str) -> ManagedTask:
