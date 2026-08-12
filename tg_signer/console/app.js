@@ -1,0 +1,841 @@
+const ACTIVE_STATUSES = new Set(["starting", "running", "stopping"]);
+const STATUS_LABELS = {
+  starting: "启动中",
+  running: "运行中",
+  stopping: "停止中",
+  completed: "已完成",
+  stopped: "已停止",
+  failed: "失败",
+};
+const PAGE_META = {
+  overview: ["概览", "OVERVIEW"],
+  tasks: ["任务", "TASKS"],
+  configs: ["配置", "CONFIGS"],
+  activity: ["运行信息", "RUNTIME"],
+};
+const CONFIG_TEMPLATES = {
+  signer: {
+    _version: 3,
+    chats: [],
+    sign_at: "0 6 * * *",
+    random_seconds: 0,
+    sign_interval: 1,
+  },
+  monitor: { match_cfgs: [] },
+};
+
+const state = {
+  token: "",
+  authenticated: false,
+  page: "overview",
+  taskFilter: "all",
+  tasks: [],
+  configs: { signer: [], monitor: [] },
+  configKind: "signer",
+  selectedConfig: null,
+  originalConfigText: "",
+  records: [],
+  users: [],
+  logs: [],
+  selectedLog: "",
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function element(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === "className") {
+      node.className = value;
+    } else if (name === "dataset") {
+      Object.assign(node.dataset, value);
+    } else if (name === "disabled") {
+      node.disabled = value;
+    } else if (name.startsWith("on") && typeof value === "function") {
+      node.addEventListener(name.slice(2).toLowerCase(), value);
+    } else if (value !== undefined && value !== null) {
+      node.setAttribute(name, String(value));
+    }
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function replaceChildren(target, children) {
+  target.replaceChildren(...children);
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function setUpdated() {
+  $("#last-updated").textContent = `更新于 ${new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date())}`;
+}
+
+function toast(message, isError = false) {
+  const node = element(
+    "div",
+    { className: `toast${isError ? " is-error" : ""}`, role: "status" },
+    message,
+  );
+  $("#toast-region").append(node);
+  window.setTimeout(() => node.remove(), 3600);
+}
+
+function showAuth(message = "") {
+  state.authenticated = false;
+  $("#auth-error").textContent = message;
+  $("#auth-layer").hidden = false;
+  window.setTimeout(() => $("#api-token").focus(), 0);
+}
+
+function hideAuth() {
+  $("#auth-layer").hidden = true;
+  $("#auth-error").textContent = "";
+}
+
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  headers.set("Accept", "application/json");
+  headers.set("Authorization", `Bearer ${state.token}`);
+  let body = options.body;
+  if (body !== undefined && !(body instanceof FormData) && typeof body !== "string") {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(body);
+  }
+
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers, body });
+  } catch (error) {
+    throw new Error(`无法连接 API Server：${errorMessage(error)}`);
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json") ? await response.json() : null;
+  if (response.status === 401) {
+    sessionStorage.removeItem("tg-signer-api-token");
+    showAuth("Token 已失效或不正确，请重新输入。");
+  }
+  if (!response.ok) {
+    const message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
+    throw new Error(message);
+  }
+  return response.status === 204 ? null : payload;
+}
+
+async function checkHealth() {
+  try {
+    const response = await fetch("/api/v1/health/ready", {
+      headers: { Accept: "application/json" },
+    });
+    const health = await response.json();
+    const online = response.ok && health.status === "ok";
+    $("#server-state-dot").classList.toggle("is-online", online);
+    $("#server-state-text").textContent = online ? "已连接" : "尚未就绪";
+    $("#server-version").textContent = health.version || "—";
+    return online;
+  } catch {
+    $("#server-state-dot").classList.remove("is-online");
+    $("#server-state-text").textContent = "无法连接";
+    $("#server-version").textContent = "—";
+    return false;
+  }
+}
+
+async function connect(token) {
+  state.token = token.trim();
+  if (!state.token) {
+    showAuth("请输入 API Token。");
+    return;
+  }
+  const tasks = await api("/api/v1/tasks");
+  state.tasks = tasks;
+  state.authenticated = true;
+  sessionStorage.setItem("tg-signer-api-token", state.token);
+  hideAuth();
+  await refreshPage();
+}
+
+function statusBadge(status) {
+  return element(
+    "span",
+    { className: `status-badge status-${status}` },
+    STATUS_LABELS[status] || status,
+  );
+}
+
+function kindMark(kind) {
+  return element("span", { className: "kind-mark", "aria-hidden": "true" }, kind.slice(0, 2).toUpperCase());
+}
+
+function taskIdentity(task) {
+  const text = element(
+    "span",
+    {},
+    element("span", { className: "task-name" }, task.task_name),
+    element("span", { className: "task-subtitle" }, task.id.slice(0, 10)),
+  );
+  return element("span", { className: "task-identity" }, kindMark(task.kind), text);
+}
+
+function updateTaskMetrics() {
+  const active = state.tasks.filter((task) => ACTIVE_STATUSES.has(task.status)).length;
+  const failed = state.tasks.filter((task) => task.status === "failed").length;
+  $("#metric-running").textContent = String(active);
+  $("#metric-failed").textContent = String(failed);
+  $("#nav-task-count").textContent = String(active);
+  $("#nav-task-count").hidden = active === 0;
+}
+
+function renderRecentTasks() {
+  const container = $("#recent-tasks");
+  if (!state.tasks.length) {
+    replaceChildren(container, [
+      element(
+        "div",
+        { className: "empty-state" },
+        element("strong", {}, "暂无任务"),
+        element("span", {}, "从右侧快捷操作启动第一个任务。"),
+      ),
+    ]);
+    return;
+  }
+  const rows = state.tasks.slice(0, 5).map((task) =>
+    element(
+      "div",
+      { className: "task-row" },
+      taskIdentity(task),
+      statusBadge(task.status),
+    ),
+  );
+  replaceChildren(container, [element("div", { className: "task-list" }, rows)]);
+}
+
+function filteredTasks() {
+  if (state.taskFilter === "active") {
+    return state.tasks.filter((task) => ACTIVE_STATUSES.has(task.status));
+  }
+  if (state.taskFilter === "failed") {
+    return state.tasks.filter((task) => task.status === "failed");
+  }
+  if (state.taskFilter === "finished") {
+    return state.tasks.filter((task) => !ACTIVE_STATUSES.has(task.status));
+  }
+  return state.tasks;
+}
+
+function renderTaskTable() {
+  const tasks = filteredTasks();
+  const rows = tasks.map((task) => {
+    const nameCell = element("td", {}, taskIdentity(task));
+    if (task.error) {
+      nameCell.append(element("span", { className: "error-detail", title: task.error }, task.error));
+    }
+    const actionCell = element("td");
+    if (ACTIVE_STATUSES.has(task.status)) {
+      actionCell.append(
+        element(
+          "button",
+          {
+            className: "table-action",
+            type: "button",
+            onClick: () => stopTask(task),
+          },
+          task.status === "stopping" ? "停止中" : "停止",
+        ),
+      );
+    }
+    return element(
+      "tr",
+      {},
+      nameCell,
+      element("td", {}, `${task.kind} / ${task.mode === "one_shot" ? "一次性" : "持久"}`),
+      element("td", {}, task.account),
+      element("td", {}, statusBadge(task.status)),
+      element("td", {}, formatTime(task.started_at)),
+      actionCell,
+    );
+  });
+  replaceChildren($("#task-table-body"), rows);
+  $("#tasks-empty").hidden = tasks.length !== 0;
+  $(".table-wrap", $("#page-tasks")).hidden = tasks.length === 0;
+}
+
+async function loadTasks(render = true) {
+  state.tasks = await api("/api/v1/tasks");
+  updateTaskMetrics();
+  if (render) {
+    renderRecentTasks();
+    renderTaskTable();
+  } else if (state.page === "overview") {
+    renderRecentTasks();
+  } else if (state.page === "tasks") {
+    renderTaskTable();
+  }
+}
+
+async function loadConfigNames(kind) {
+  state.configs[kind] = await api(`/api/v1/configs/${kind}`);
+  return state.configs[kind];
+}
+
+async function refreshOverview() {
+  await checkHealth();
+  const [, signerConfigs, monitorConfigs, users] = await Promise.all([
+    loadTasks(false),
+    loadConfigNames("signer"),
+    loadConfigNames("monitor"),
+    api("/api/v1/users"),
+  ]);
+  state.users = users;
+  $("#metric-configs").textContent = String(signerConfigs.length + monitorConfigs.length);
+  $("#metric-users").textContent = String(users.length);
+  renderRecentTasks();
+}
+
+async function refreshTasks() {
+  await Promise.all([loadTasks(), loadConfigNames("signer"), loadConfigNames("monitor")]);
+  updateTaskNameOptions();
+}
+
+function renderConfigList() {
+  const entries = state.configs[state.configKind];
+  const buttons = entries.map((entry) =>
+    element(
+      "button",
+      {
+        className: `config-item${state.selectedConfig === entry.name ? " is-active" : ""}`,
+        type: "button",
+        onClick: () => selectConfig(entry.name),
+      },
+      element("span", {}, entry.name),
+      element("span", {}, state.configKind.toUpperCase()),
+    ),
+  );
+  if (!buttons.length) {
+    buttons.push(element("p", { className: "toolbar-note" }, "暂无配置，点击“新建”开始。"));
+  }
+  replaceChildren($("#config-list"), buttons);
+}
+
+function updateEditorGutter() {
+  const lines = Math.max(1, $("#config-editor").value.split("\n").length);
+  $("#editor-gutter").textContent = Array.from({ length: lines }, (_, index) => index + 1).join("\n");
+}
+
+function updateDirtyState() {
+  const dirty = $("#config-editor").value !== state.originalConfigText;
+  $("#dirty-indicator").hidden = !dirty;
+  updateEditorGutter();
+}
+
+function hasUnsavedConfigChanges() {
+  return $("#config-editor").value !== state.originalConfigText;
+}
+
+function confirmDiscardConfigChanges() {
+  return !hasUnsavedConfigChanges()
+    || window.confirm("当前配置有未保存修改，确定放弃这些修改吗？");
+}
+
+function markConfigChangesDiscarded() {
+  state.originalConfigText = $("#config-editor").value;
+  updateDirtyState();
+}
+
+async function selectConfig(name, confirmDiscard = true) {
+  if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
+  try {
+    const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`);
+    state.selectedConfig = name;
+    $("#config-name").value = name;
+    $("#config-name").readOnly = true;
+    const text = `${JSON.stringify(entry.payload, null, 2)}\n`;
+    $("#config-editor").value = text;
+    state.originalConfigText = text;
+    $("#delete-config").disabled = false;
+    $("#config-status").textContent = entry.updated_from_old ? "已迁移为当前配置格式" : "配置已加载";
+    updateDirtyState();
+    renderConfigList();
+    return true;
+  } catch (error) {
+    toast(errorMessage(error), true);
+    return false;
+  }
+}
+
+async function refreshConfigs() {
+  await loadConfigNames(state.configKind);
+  renderConfigList();
+  if (state.selectedConfig && state.configs[state.configKind].some((entry) => entry.name === state.selectedConfig)) {
+    await selectConfig(state.selectedConfig, false);
+  } else if (state.configs[state.configKind].length) {
+    await selectConfig(state.configs[state.configKind][0].name, false);
+  } else {
+    newConfig(false);
+  }
+}
+
+function newConfig(confirmDiscard = true) {
+  if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
+  state.selectedConfig = null;
+  $("#config-name").value = "";
+  $("#config-name").readOnly = false;
+  const text = `${JSON.stringify(CONFIG_TEMPLATES[state.configKind], null, 2)}\n`;
+  $("#config-editor").value = text;
+  state.originalConfigText = "";
+  $("#delete-config").disabled = true;
+  $("#config-status").textContent = "新配置尚未保存";
+  updateDirtyState();
+  renderConfigList();
+  $("#config-name").focus();
+  return true;
+}
+
+function parseConfigEditor() {
+  try {
+    const payload = JSON.parse($("#config-editor").value);
+    if (!payload || Array.isArray(payload) || typeof payload !== "object") {
+      throw new Error("配置顶层必须是 JSON 对象");
+    }
+    return payload;
+  } catch (error) {
+    throw new Error(`JSON 解析失败：${errorMessage(error)}`);
+  }
+}
+
+async function validateCurrentConfig() {
+  const name = $("#config-name").value.trim();
+  if (!name) throw new Error("请输入配置名称");
+  const payload = parseConfigEditor();
+  await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}/validate`, {
+    method: "POST",
+    body: payload,
+  });
+  $("#config-status").textContent = "配置校验通过";
+  return { name, payload };
+}
+
+async function saveCurrentConfig() {
+  try {
+    const { name, payload } = await validateCurrentConfig();
+    const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: payload,
+    });
+    state.selectedConfig = name;
+    const text = `${JSON.stringify(entry.payload, null, 2)}\n`;
+    $("#config-editor").value = text;
+    state.originalConfigText = text;
+    $("#config-name").readOnly = true;
+    $("#delete-config").disabled = false;
+    $("#config-status").textContent = "配置已保存";
+    updateDirtyState();
+    await loadConfigNames(state.configKind);
+    renderConfigList();
+    toast(`配置 ${name} 已保存`);
+  } catch (error) {
+    $("#config-status").textContent = errorMessage(error);
+    toast(errorMessage(error), true);
+  }
+}
+
+async function deleteCurrentConfig() {
+  const name = state.selectedConfig;
+  if (!name || !window.confirm(`确定删除 ${state.configKind}/${name}？此操作不可撤销。`)) return;
+  try {
+    await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`, { method: "DELETE" });
+    toast(`配置 ${name} 已删除`);
+    state.selectedConfig = null;
+    await refreshConfigs();
+  } catch (error) {
+    toast(errorMessage(error), true);
+  }
+}
+
+function flattenRecords() {
+  return state.records
+    .flatMap((group) =>
+      group.records.map(([date, timestamp]) => ({
+        task: group.task,
+        userId: group.user_id || "—",
+        date,
+        timestamp,
+        source: group.source,
+      })),
+    )
+    .sort((left, right) => String(right.timestamp).localeCompare(String(left.timestamp)))
+    .slice(0, 200);
+}
+
+function renderRecords() {
+  const records = flattenRecords();
+  $("#record-count").textContent = `${records.length} 条`;
+  if (!records.length) {
+    replaceChildren($("#record-list"), [
+      element("div", { className: "empty-state" }, element("strong", {}, "暂无签到记录")),
+    ]);
+    return;
+  }
+  replaceChildren(
+    $("#record-list"),
+    records.map((record) =>
+      element(
+        "div",
+        { className: "record-row" },
+        element("strong", {}, record.task),
+        element("span", {}, record.userId),
+        element("span", {}, `${record.date} · ${formatTime(record.timestamp)}`),
+        element("span", { className: "source-tag" }, record.source),
+      ),
+    ),
+  );
+}
+
+function userDisplayName(user) {
+  const data = user.data || {};
+  return [data.first_name, data.last_name].filter(Boolean).join(" ") || data.username || `用户 ${user.user_id}`;
+}
+
+function renderUsers() {
+  $("#user-count").textContent = `${state.users.length} 个`;
+  if (!state.users.length) {
+    replaceChildren($("#user-grid"), [
+      element("div", { className: "empty-state" }, element("strong", {}, "暂无用户缓存")),
+    ]);
+    return;
+  }
+  replaceChildren(
+    $("#user-grid"),
+    state.users.map((user) => {
+      const name = userDisplayName(user);
+      const initial = [...name][0]?.toUpperCase() || "U";
+      return element(
+        "article",
+        { className: "user-card" },
+        element("span", { className: "user-avatar", "aria-hidden": "true" }, initial),
+        element("strong", { title: name }, name),
+        element("small", {}, `ID ${user.user_id}`),
+        element("small", {}, `${user.latest_chats.length} 个缓存对话`),
+      );
+    }),
+  );
+}
+
+function renderLogOptions() {
+  const select = $("#log-name");
+  const options = state.logs.map((name) => element("option", { value: name }, name));
+  if (!options.length) options.push(element("option", { value: "" }, "暂无日志文件"));
+  replaceChildren(select, options);
+  if (state.selectedLog && state.logs.includes(state.selectedLog)) {
+    select.value = state.selectedLog;
+  } else {
+    state.selectedLog = state.logs[0] || "";
+    select.value = state.selectedLog;
+  }
+  select.disabled = !state.logs.length;
+}
+
+async function loadSelectedLog(silent = false) {
+  if (!state.selectedLog) {
+    $("#log-view").textContent = "暂无日志";
+    return;
+  }
+  try {
+    const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=500`);
+    $("#log-view").textContent = log.lines.length ? log.lines.join("\n") : "日志文件为空";
+    if (!silent) setUpdated();
+  } catch (error) {
+    if (!silent) toast(errorMessage(error), true);
+  }
+}
+
+async function refreshActivity() {
+  const [records, users, logs] = await Promise.all([
+    api("/api/v1/sign-records"),
+    api("/api/v1/users"),
+    api("/api/v1/logs"),
+  ]);
+  state.records = records;
+  state.users = users;
+  state.logs = logs;
+  renderRecords();
+  renderUsers();
+  renderLogOptions();
+  if ($("#activity-logs").classList.contains("is-active")) await loadSelectedLog(true);
+}
+
+async function refreshPage() {
+  if (!state.authenticated) return;
+  const refreshButton = $("#refresh-page");
+  refreshButton.disabled = true;
+  try {
+    if (state.page === "overview") await refreshOverview();
+    if (state.page === "tasks") await refreshTasks();
+    if (state.page === "configs") await refreshConfigs();
+    if (state.page === "activity") await refreshActivity();
+    setUpdated();
+  } catch (error) {
+    toast(errorMessage(error), true);
+  } finally {
+    refreshButton.disabled = false;
+  }
+}
+
+function switchPage(page) {
+  if (!PAGE_META[page]) return;
+  if (page === state.page) return;
+  if (
+    state.page === "configs"
+    && !confirmDiscardConfigChanges()
+  ) return;
+  if (state.page === "configs") {
+    markConfigChangesDiscarded();
+  }
+  state.page = page;
+  $$(".page").forEach((node) => node.classList.toggle("is-active", node.id === `page-${page}`));
+  $$(".nav-item").forEach((node) => node.classList.toggle("is-active", node.dataset.page === page));
+  $("#page-title").textContent = PAGE_META[page][0];
+  $("#breadcrumb").textContent = PAGE_META[page][1];
+  $("#quick-start").hidden = page === "configs";
+  refreshPage();
+}
+
+function updateTaskNameOptions() {
+  const kind = $("#task-kind").value;
+  const entries = state.configs[kind] || [];
+  replaceChildren(
+    $("#task-name-options"),
+    entries.map((entry) => element("option", { value: entry.name })),
+  );
+  $("#task-name-help").textContent = kind === "automation"
+    ? "Automation 配置名需手动输入。"
+    : entries.length
+      ? `可选择 ${entries.length} 个已有配置。`
+      : "暂无已有配置，也可以手动输入名称。";
+}
+
+function updateTaskForm() {
+  const oneShot = $("#task-mode").value === "one_shot";
+  const kind = $("#task-kind");
+  if (oneShot) kind.value = "signer";
+  kind.disabled = oneShot;
+  $("#task-dialog-count").value = oneShot ? "50" : "20";
+  $("#submit-task").textContent = oneShot ? "执行一次" : "启动任务";
+  updateTaskNameOptions();
+}
+
+async function openTaskDialog(oneShot = false) {
+  $("#task-form").reset();
+  $("#task-mode").value = oneShot ? "one_shot" : "persistent";
+  $("#task-form-error").textContent = "";
+  try {
+    await Promise.all([loadConfigNames("signer"), loadConfigNames("monitor")]);
+  } catch (error) {
+    toast(errorMessage(error), true);
+  }
+  updateTaskForm();
+  $("#task-dialog").showModal();
+}
+
+async function submitTask(event) {
+  event.preventDefault();
+  const mode = $("#task-mode").value;
+  const payload = {
+    task_name: $("#task-name").value.trim(),
+    num_of_dialogs: Number($("#task-dialog-count").value),
+  };
+  const account = $("#task-account").value.trim();
+  if (account) payload.account = account;
+  if (!payload.task_name) {
+    $("#task-form-error").textContent = "请输入配置名称。";
+    return;
+  }
+  if (mode === "persistent") payload.kind = $("#task-kind").value;
+
+  const submitButton = $("#submit-task");
+  submitButton.disabled = true;
+  try {
+    const path = mode === "one_shot" ? "/api/v1/actions/run-once" : "/api/v1/tasks";
+    await api(path, { method: "POST", body: payload });
+    $("#task-dialog").close();
+    toast(mode === "one_shot" ? "一次性签到已提交" : "持久任务已启动");
+    await loadTasks();
+  } catch (error) {
+    $("#task-form-error").textContent = errorMessage(error);
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+async function stopTask(task) {
+  if (!window.confirm(`确定停止任务 ${task.task_name}？`)) return;
+  try {
+    await api(`/api/v1/tasks/${encodeURIComponent(task.id)}/stop`, { method: "POST" });
+    toast(`任务 ${task.task_name} 已停止`);
+    await loadTasks();
+  } catch (error) {
+    toast(errorMessage(error), true);
+  }
+}
+
+function switchActivity(name) {
+  $$("#activity-tabs button").forEach((button) => button.classList.toggle("is-active", button.dataset.activity === name));
+  $$(".activity-panel").forEach((panel) => panel.classList.toggle("is-active", panel.id === `activity-${name}`));
+  if (name === "logs") loadSelectedLog();
+}
+
+function bindEvents() {
+  $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.page)));
+  $$('[data-go-page]').forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.goPage)));
+  $("#refresh-page").addEventListener("click", () => {
+    if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
+    refreshPage();
+  });
+  $("#quick-start").addEventListener("click", () => openTaskDialog(false));
+  $("#quick-run-once").addEventListener("click", () => openTaskDialog(true));
+  $("#task-form").addEventListener("submit", submitTask);
+  $("#close-task-dialog").addEventListener("click", () => $("#task-dialog").close());
+  $("#cancel-task-dialog").addEventListener("click", () => $("#task-dialog").close());
+  $("#task-mode").addEventListener("change", updateTaskForm);
+  $("#task-kind").addEventListener("change", updateTaskNameOptions);
+  $("#task-filter").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-filter]");
+    if (!button) return;
+    state.taskFilter = button.dataset.filter;
+    $$("#task-filter button").forEach((item) => item.classList.toggle("is-active", item === button));
+    renderTaskTable();
+  });
+  $("#new-config").addEventListener("click", () => newConfig());
+  $("#config-kind").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-kind]");
+    if (!button || button.dataset.kind === state.configKind) return;
+    if (!confirmDiscardConfigChanges()) return;
+    state.configKind = button.dataset.kind;
+    state.selectedConfig = null;
+    $$("#config-kind button").forEach((item) => item.classList.toggle("is-active", item === button));
+    refreshConfigs();
+  });
+  $("#config-editor").addEventListener("input", updateDirtyState);
+  $("#config-editor").addEventListener("scroll", (event) => {
+    $("#editor-gutter").scrollTop = event.target.scrollTop;
+  });
+  $("#validate-config").addEventListener("click", async () => {
+    try {
+      await validateCurrentConfig();
+      toast("配置校验通过");
+    } catch (error) {
+      $("#config-status").textContent = errorMessage(error);
+      toast(errorMessage(error), true);
+    }
+  });
+  $("#save-config").addEventListener("click", saveCurrentConfig);
+  $("#delete-config").addEventListener("click", deleteCurrentConfig);
+  $("#activity-tabs").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-activity]");
+    if (button) switchActivity(button.dataset.activity);
+  });
+  $("#log-name").addEventListener("change", (event) => {
+    state.selectedLog = event.target.value;
+    loadSelectedLog();
+  });
+  $("#change-token").addEventListener("click", () => {
+    if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
+    if (state.page === "configs") markConfigChangesDiscarded();
+    sessionStorage.removeItem("tg-signer-api-token");
+    state.token = "";
+    $("#api-token").value = "";
+    showAuth();
+  });
+  $("#toggle-token").addEventListener("click", () => {
+    const input = $("#api-token");
+    input.type = input.type === "password" ? "text" : "password";
+    $("#toggle-token").textContent = input.type === "password" ? "显示" : "隐藏";
+  });
+  $("#auth-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("button[type='submit']", event.currentTarget);
+    button.disabled = true;
+    try {
+      await connect($("#api-token").value);
+    } catch (error) {
+      showAuth(errorMessage(error));
+    } finally {
+      button.disabled = false;
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (!hasUnsavedConfigChanges()) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+}
+
+async function bootstrap() {
+  bindEvents();
+  await checkHealth();
+  const savedToken = sessionStorage.getItem("tg-signer-api-token") || "";
+  if (savedToken) {
+    $("#api-token").value = savedToken;
+    try {
+      await connect(savedToken);
+    } catch (error) {
+      showAuth(errorMessage(error));
+    }
+  } else {
+    showAuth();
+  }
+
+  window.setInterval(async () => {
+    if (!state.authenticated || document.hidden) return;
+    const shouldPollTasks = ["overview", "tasks"].includes(state.page)
+      && state.tasks.some((task) => ACTIVE_STATUSES.has(task.status));
+    if (shouldPollTasks) {
+      try {
+        await loadTasks(false);
+        setUpdated();
+      } catch {
+        // 交互式刷新会显示错误；后台轮询保持静默。
+      }
+    }
+  }, 2500);
+
+  window.setInterval(() => {
+    if (
+      state.authenticated
+      && !document.hidden
+      && state.page === "activity"
+      && $("#activity-logs").classList.contains("is-active")
+      && $("#log-auto-refresh").checked
+    ) {
+      loadSelectedLog(true);
+    }
+  }, 4000);
+}
+
+bootstrap();

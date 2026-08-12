@@ -1,13 +1,16 @@
 import asyncio
+import inspect
 import json
 import logging
 import os
 import pathlib
 import random
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from datetime import time as dt_time
+from itertools import count
 from typing import (
     Annotated,
     Awaitable,
@@ -145,14 +148,14 @@ def readable_topic(topic) -> str:
 
 _CLIENT_INSTANCES: dict[str, "Client"] = {}
 
-# reference counts and async locks for shared client lifecycle management
-# Keyed by account name. Use asyncio locks to serialize start/stop operations
-# so multiple coroutines in the same process can safely share one Client.
+# 共享 Client 生命周期的引用计数和异步锁。
+# 以账户名为键，通过 asyncio 锁串行化启动和停止操作，确保同一进程中的多个协程
+# 可以安全共享同一个 Client。
 _CLIENT_REFS: defaultdict[str, int] = defaultdict(int)
 _CLIENT_ASYNC_LOCKS: dict[str, asyncio.Lock] = {}
 
-# login bootstrap state keyed by account key. This prevents concurrent tasks
-# from repeatedly calling get_me/get_dialogs for the same account.
+# 以账户键保存登录初始化状态，避免并发任务针对同一账户重复调用
+# get_me/get_dialogs。
 _LOGIN_ASYNC_LOCKS: dict[str, asyncio.Lock] = {}
 _LOGIN_USERS: dict[str, User] = {}
 
@@ -172,6 +175,8 @@ class Client(SafeGetForumTopics, BaseClient):
         super().__init__(name, *args, **kwargs)
         self.key = key or str(pathlib.Path(self.workdir).joinpath(self.name).resolve())
         self._session_lease: SessionLease | None = None
+        self._handler_group_counter = count(1)
+        self._handler_cleanup_tasks: set[asyncio.Task] = set()
         if self.in_memory and not self.session_string:
             self.load_session_string()
             self.storage = SQLiteStorage(
@@ -216,9 +221,87 @@ class Client(SafeGetForumTopics, BaseClient):
                 except ConnectionError:
                     pass
                 finally:
-                    if self._session_lease is not None:
-                        self._session_lease.release()
-                        self._session_lease = None
+                    try:
+                        await self.wait_for_handler_cleanups()
+                    finally:
+                        if self._session_lease is not None:
+                            self._session_lease.release()
+                            self._session_lease = None
+
+    async def add_handler_async(self, handler, group: int = 0):
+        """注册 dispatcher handler，并等待它对 dispatcher 可见。
+
+        Pyrogram 公开的 ``add_handler`` 只调度内部任务，会在 dispatcher 更新前返回。
+        worker 生命周期代码需要在开始 Telegram 操作前获得确定的注册完成边界。
+        """
+        locks = list(self.dispatcher.locks_list)
+        acquired_locks = []
+        try:
+            for lock in locks:
+                await lock.acquire()
+                acquired_locks.append(lock)
+            if group not in self.dispatcher.groups:
+                self.dispatcher.groups[group] = []
+                self.dispatcher.groups = OrderedDict(
+                    sorted(self.dispatcher.groups.items())
+                )
+            if handler not in self.dispatcher.groups[group]:
+                self.dispatcher.groups[group].append(handler)
+        finally:
+            for lock in reversed(acquired_locks):
+                lock.release()
+        return handler, group
+
+    async def remove_handler_async(self, handler, group: int = 0) -> bool:
+        """以可等待且幂等的方式移除 dispatcher handler。"""
+        locks = list(self.dispatcher.locks_list)
+        acquired_locks = []
+        try:
+            for lock in locks:
+                await lock.acquire()
+                acquired_locks.append(lock)
+            handlers = self.dispatcher.groups.get(group)
+            if handlers is None or handler not in handlers:
+                return False
+            handlers.remove(handler)
+            if not handlers:
+                del self.dispatcher.groups[group]
+            return True
+        finally:
+            for lock in reversed(acquired_locks):
+                lock.release()
+
+    def allocate_handler_group(self) -> int:
+        """返回为单个 worker 实例保留的 dispatcher group。"""
+        return next(self._handler_group_counter)
+
+    def track_handler_cleanup(self, cleanup: Awaitable[None]) -> asyncio.Task:
+        """托管脱离 worker 的 handler 清理任务，并读取其异常。"""
+        loop = getattr(self, "loop", None) or asyncio.get_running_loop()
+        task = loop.create_task(cleanup)
+        tasks = getattr(self, "_handler_cleanup_tasks", None)
+        if tasks is None:
+            tasks = self._handler_cleanup_tasks = set()
+        tasks.add(task)
+
+        def cleanup_done(completed: asyncio.Task) -> None:
+            tasks.discard(completed)
+            if completed.cancelled():
+                return
+            error = completed.exception()
+            if error is not None:
+                logger.error(
+                    "Telegram handler 后台清理失败",
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
+        task.add_done_callback(cleanup_done)
+        return task
+
+    async def wait_for_handler_cleanups(self) -> None:
+        """等待所有托管的 handler 清理操作结束。"""
+        while tasks := tuple(getattr(self, "_handler_cleanup_tasks", ())):
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @property
     def session_string_file(self):
@@ -301,6 +384,31 @@ ConfigT = TypeVar("ConfigT", bound=BaseJSONConfig)
 ApiCallResultT = TypeVar("ApiCallResultT")
 
 
+class _HandlerRegistration:
+    """dispatcher handler 的逻辑生命周期守卫。"""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.active = False
+        callback = handler.callback
+
+        if inspect.iscoroutinefunction(callback):
+
+            async def guarded_callback(*args, **kwargs):
+                if not self.active:
+                    return None
+                return await callback(*args, **kwargs)
+
+        else:
+
+            def guarded_callback(*args, **kwargs):
+                if not self.active:
+                    return None
+                return callback(*args, **kwargs)
+
+        handler.callback = guarded_callback
+
+
 class BaseUserWorker(Generic[ConfigT]):
     _workdir = "."
     _tasks_dir = "tasks"
@@ -335,6 +443,8 @@ class BaseUserWorker(Generic[ConfigT]):
         self.loop = self.app.loop
         self.user: Optional[User] = None
         self._config = None
+        self._handler_group: int | None = None
+        self._handler_registrations = {}
         self.context = self.ensure_ctx()
 
     def session_lease(self) -> SessionLease:
@@ -366,6 +476,67 @@ class BaseUserWorker(Generic[ConfigT]):
             await idle()
         else:
             await stop_event.wait()
+
+    @asynccontextmanager
+    async def registered_handlers(self, *handlers):
+        """将 worker 所属 handler 限定在活跃 Client 上下文内。"""
+        if self._handler_group is None:
+            allocate_group = getattr(self.app, "allocate_handler_group", None)
+            self._handler_group = allocate_group() if allocate_group else 0
+        group = self._handler_group
+        registered = []
+        registrations = []
+        cancelled = False
+        registrations_by_handler = getattr(self, "_handler_registrations", None)
+        if registrations_by_handler is None:
+            registrations_by_handler = self._handler_registrations = {}
+        try:
+            for handler in handlers:
+                handler_key = id(handler)
+                registration = registrations_by_handler.get(handler_key)
+                if registration is None:
+                    registration = _HandlerRegistration(handler)
+                    registrations_by_handler[handler_key] = registration
+                registration.active = True
+                registrations.append(registration)
+                add_handler_async = getattr(self.app, "add_handler_async", None)
+                if add_handler_async is None:
+                    self.app.add_handler(handler, group=group)
+                else:
+                    await add_handler_async(handler, group=group)
+                registered.append(handler)
+            yield
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            # 逻辑移除必须发生在第一个 await 之前。即使任务取消中断物理删除，后续更新
+            # 仍无法进入该 worker 所属的 callback。
+            for registration in registrations:
+                registration.active = False
+
+            if registered:
+                cleanup = self._remove_registered_handlers(registered, group)
+                track_cleanup = getattr(self.app, "track_handler_cleanup", None)
+                if track_cleanup is None:
+                    cleanup_task = asyncio.create_task(cleanup)
+                else:
+                    cleanup_task = track_cleanup(cleanup)
+
+                if not cancelled:
+                    await asyncio.shield(cleanup_task)
+
+    async def _remove_registered_handlers(self, handlers, group: int) -> None:
+        for handler in handlers:
+            remove_handler_async = getattr(
+                self.app,
+                "remove_handler_async",
+                None,
+            )
+            if remove_handler_async is None:
+                self.app.remove_handler(handler, group=group)
+            else:
+                await remove_handler_async(handler, group=group)
 
     def ensure_ctx(self):
         return {}
@@ -559,9 +730,8 @@ class BaseUserWorker(Generic[ConfigT]):
                                     for topic in topics:
                                         print_to_user(f"  {readable_topic(topic)}")
                                 except (asyncio.TimeoutError, errors.RPCError):
-                                    # Keep login robust: many chats don't support
-                                    # forum topics or the current account may not
-                                    # have permissions to read them.
+                                    # 部分聊天不支持论坛主题，当前账户也可能没有读取权限；
+                                    # 忽略此类错误以保证登录初始化继续执行。
                                     pass
 
                     with open(
@@ -997,8 +1167,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         user_id = str(self.user.id)
         store = self.sign_record_store
         if not store.has_records(self.task_name, user_id):
-            # Import legacy JSON lazily so existing workdirs keep working
-            # without requiring an explicit migration step first.
+            # 延迟导入旧版 JSON，使现有工作目录无需先显式迁移即可继续使用。
             imported_paths = []
             if store.import_json_file(
                 self.task_name,
@@ -1137,12 +1306,13 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.on_edited_message,
             filters.chat(chat_ids),
         )
-        self.app.add_handler(message_handler)
-        self.app.add_handler(edited_handler)
-        try:
-            while stop_event is None or not stop_event.is_set():
-                try:
-                    async with self.app:
+        while stop_event is None or not stop_event.is_set():
+            try:
+                async with self.app:
+                    async with self.registered_handlers(
+                        message_handler,
+                        edited_handler,
+                    ):
                         now = get_now()
                         self.log(f"当前时间: {now}")
                         now_date_str = str(now.date())
@@ -1150,27 +1320,24 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                         if need_sign(now_date_str):
                             await sign_once()
 
-                except (OSError, errors.Unauthorized) as e:
-                    logger.exception(e)
-                    if await self.sleep_or_stop(stop_event, 30):
-                        break
-                    continue
+            except (OSError, errors.Unauthorized) as e:
+                logger.exception(e)
+                if await self.sleep_or_stop(stop_event, 30):
+                    break
+                continue
 
-                if only_once:
-                    break
-                cron_it = croniter(self._validate_sign_at(config.sign_at), now)
-                next_run: datetime = cron_it.next(datetime) + timedelta(
-                    seconds=random.randint(0, int(config.random_seconds))
-                )
-                self.log(f"下次运行时间: {next_run}")
-                if await self.sleep_or_stop(
-                    stop_event,
-                    (next_run - now).total_seconds(),
-                ):
-                    break
-        finally:
-            self.app.remove_handler(message_handler)
-            self.app.remove_handler(edited_handler)
+            if only_once:
+                break
+            cron_it = croniter(self._validate_sign_at(config.sign_at), now)
+            next_run: datetime = cron_it.next(datetime) + timedelta(
+                seconds=random.randint(0, int(config.random_seconds))
+            )
+            self.log(f"下次运行时间: {next_run}")
+            if await self.sleep_or_stop(
+                stop_event,
+                (next_run - now).total_seconds(),
+            ):
+                break
 
     async def run_once(self, num_of_dialogs):
         return await self.run(num_of_dialogs, only_once=True, force_rerun=True)
@@ -1753,13 +1920,10 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                 self.on_message,
                 filters.text & filters.chat(cfg.chat_ids),
             )
-            self.app.add_handler(handler)
-            try:
-                async with self.app:
+            async with self.app:
+                async with self.registered_handlers(handler):
                     self.log("开始监控...")
                     await self.wait_until_stopped(stop_event)
-            finally:
-                self.app.remove_handler(handler)
 
 
 class _UDPProtocol(asyncio.DatagramProtocol):

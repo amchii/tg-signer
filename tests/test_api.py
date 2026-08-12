@@ -63,6 +63,28 @@ def test_health_is_anonymous_and_business_api_requires_token(api_client):
     assert api_client.get("/openapi.json", headers=AUTH).status_code == 200
 
 
+def test_console_and_static_assets_are_served_without_api_token(api_client):
+    root = api_client.get("/", follow_redirects=False)
+    assert root.status_code == 307
+    assert root.headers["location"] == "/console/"
+
+    console = api_client.get("/console/")
+    assert console.status_code == 200
+    assert "tg-signer Console" in console.text
+    assert "default-src 'self'" in console.headers["content-security-policy"]
+    assert console.headers["referrer-policy"] == "no-referrer"
+    assert console.headers["x-content-type-options"] == "nosniff"
+
+    script = api_client.get("/console/app.js")
+    assert script.status_code == 200
+    assert "text/javascript" in script.headers["content-type"]
+    assert "sessionStorage" in script.text
+
+    stylesheet = api_client.get("/console/app.css")
+    assert stylesheet.status_code == 200
+    assert "text/css" in stylesheet.headers["content-type"]
+
+
 def test_config_crud_and_validation(api_client):
     created = api_client.put(
         "/api/v1/configs/signer/daily",

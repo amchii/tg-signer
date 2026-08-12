@@ -167,6 +167,20 @@ health endpoints remain anonymous. The default bind address is `127.0.0.1`. Use 
 reverse proxy and HTTPS before exposing it remotely. See the
 [API Server design](./docs/api_server_design.md) for endpoint and security details.
 
+After startup, open the built-in console at:
+
+```text
+http://127.0.0.1:8080/console/
+```
+
+The console uses the same API token. It can start and stop tasks, submit one-shot
+check-ins, edit Signer/Monitor JSON configurations, and display sign records, user
+cache data, and logs. The token is kept only in the current browser tab's
+`sessionStorage`. Automation configuration remains CLI-managed, while existing
+automation tasks can be started from the console by entering their configuration
+name. The console is shipped as static assets and requires no Node.js runtime or
+separate frontend service.
+
 ### Configure a Proxy (Optional)
 
 `tg-signer` does not read the system proxy. Use the `TG_PROXY` environment

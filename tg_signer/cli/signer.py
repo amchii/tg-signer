@@ -29,7 +29,7 @@ class AliasedGroup(click.Group):
             return super().get_command(ctx, cmd_name)
 
     def resolve_command(self, ctx, args):
-        # always return the full command name
+        # 始终返回完整命令名。
         _, cmd, args = super().resolve_command(ctx, args)
         return cmd.name, cmd, args
 

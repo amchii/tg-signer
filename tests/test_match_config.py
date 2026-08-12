@@ -54,19 +54,19 @@ class TestMatchConfig:
     @pytest.mark.parametrize(
         "rule, rule_value, text, ignore_case, expected",
         [
-            # Exact matching
+            # 精确匹配。
             ("exact", "hello", "hello", False, True),
             ("exact", "hello", "hello", True, True),
             ("exact", "hello", "world", False, False),
-            # Contains matching
+            # 包含匹配。
             ("contains", "hello", "hello world", False, True),
             ("contains", "hello", "world hello", False, True),
             ("contains", "hello", "world", False, False),
-            # Regex matching
+            # 正则匹配。
             ("regex", r"\bhello\b", "hello world", False, True),
             ("regex", r"\bhello\b", "world hello", False, True),
             ("regex", r"\bhello\b", "world", False, False),
-            # Case insensitivity
+            # 忽略大小写。
             ("exact", "hello", "HELLO", True, True),
             ("contains", "hello", "HELLO WORLD", True, True),
             ("regex", r"\bhello\b", "HELLO WORLD", True, True),

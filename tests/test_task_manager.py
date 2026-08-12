@@ -63,6 +63,35 @@ async def test_duplicate_active_task_is_rejected_and_stop_is_idempotent():
 
 
 @pytest.mark.asyncio
+async def test_one_shot_cannot_bypass_persistent_task_active_key():
+    async def runner(_spec, stop_event):
+        await stop_event.wait()
+
+    manager = TaskManager(runner)
+    persistent = await manager.start(
+        TaskSpec(
+            kind="signer",
+            mode="persistent",
+            task_name="daily",
+            account="acct",
+        )
+    )
+    await asyncio.sleep(0)
+
+    with pytest.raises(TaskConflictError):
+        await manager.start(
+            TaskSpec(
+                kind="signer",
+                mode="one_shot",
+                task_name="daily",
+                account="acct",
+            )
+        )
+
+    await manager.stop(persistent.id)
+
+
+@pytest.mark.asyncio
 async def test_runner_exception_is_isolated():
     async def runner(_spec, _stop_event):
         raise ValueError("broken")

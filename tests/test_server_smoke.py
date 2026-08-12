@@ -71,6 +71,10 @@ def test_uvicorn_process_starts_authenticates_and_stops(tmp_path):
                 time.sleep(0.05)
 
         assert health["status"] == "ok"
+        with urlopen(f"{base_url}/console/", timeout=1) as response:
+            console = response.read().decode("utf-8")
+        assert "tg-signer Console" in console
+
         with pytest.raises(HTTPError) as unauthorized:
             urlopen(f"{base_url}/api/v1/tasks", timeout=1)
         assert unauthorized.value.code == 401

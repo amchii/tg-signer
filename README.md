@@ -156,6 +156,17 @@ tg-signer server stop <task_id>
 网络时应同时使用反向代理和 HTTPS。接口与安全边界详见
 [API Server 设计文档](./docs/api_server_design.md)。
 
+启动后可访问内置控制台：
+
+```text
+http://127.0.0.1:8080/console/
+```
+
+控制台使用同一 API Token 登录，可启动和停止任务、执行一次性签到、编辑
+Signer/Monitor JSON 配置，并查看签到记录、用户缓存和日志。Token 仅保存在当前浏览器
+标签页的 `sessionStorage` 中。Automation 配置继续通过 CLI 管理，但可以在控制台中
+输入配置名并启动任务。控制台为内置静态页面，不需要 Node.js 或独立前端服务。
+
 ### 自动化规则（automation）
 
 推荐使用 `tg-signer automation` 统一管理自动化规则（覆盖 monitor 能力）。

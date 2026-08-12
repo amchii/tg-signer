@@ -190,10 +190,11 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
             message_handler = MessageHandler(self.on_message, filters.all)
             edited_handler = EditedMessageHandler(self.on_edited_message, filters.all)
-            self.app.add_handler(message_handler)
-            self.app.add_handler(edited_handler)
-            try:
-                async with self.app:
+            async with self.app:
+                async with self.registered_handlers(
+                    message_handler,
+                    edited_handler,
+                ):
                     # startup trigger 每条规则只在进程启动后执行一次。
                     startup_tasks = [
                         asyncio.create_task(self.run_startup(rule))
@@ -217,9 +218,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             timer_task,
                             return_exceptions=True,
                         )
-            finally:
-                self.app.remove_handler(message_handler)
-                self.app.remove_handler(edited_handler)
 
     def _has_trigger(self, rule: RuleConfig, trigger_type: str) -> bool:
         return any(trigger.type == trigger_type for trigger in rule.triggers)

@@ -8,7 +8,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from tg_signer import __version__
 from tg_signer.locks import server_instance_lock
@@ -87,6 +88,19 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.state.settings = settings
     app.state.ready = False
 
+    @app.middleware("http")
+    async def add_console_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/console"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+                "form-action 'self'; frame-ancestors 'none'"
+            )
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError):
         return JSONResponse(
@@ -134,5 +148,16 @@ def create_app(settings: ApiSettings) -> FastAPI:
             openapi_url="/openapi.json",
             title="tg-signer API Docs",
         )
+
+    @app.get("/", include_in_schema=False)
+    async def console_root():
+        return RedirectResponse(url="/console/", status_code=307)
+
+    console_dir = Path(__file__).resolve().parents[1] / "console"
+    app.mount(
+        "/console",
+        StaticFiles(directory=console_dir, html=True),
+        name="console",
+    )
 
     return app

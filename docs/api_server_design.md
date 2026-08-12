@@ -20,7 +20,7 @@
 - 不引入 JSON-RPC、统一 SDK、LocalBackend/HttpBackend 等额外抽象。
 - 不支持多个 Uvicorn worker 共同管理 Telegram 任务。
 - 第一阶段不实现任务队列、跨进程调度或 Server 重启后的任务自动恢复。
-- 第一阶段不要求提供新的完整 Web 页面；可以先交付 API 和 OpenAPI 文档。
+- 控制台保持轻量，不建立独立 Node.js 构建链或单独的前端部署服务。
 
 ### 1.1 第一阶段决策摘要
 
@@ -104,11 +104,23 @@ tg-signer serve --host 127.0.0.1 --port 8080
 
 兼容期内可保留 `tg-signer webgui`，使其转调 `serve` 并输出弃用提示；后续主版本再删除。
 
-### 3.3 Web 模式
+### 3.3 Web Console 模式
 
-移除 NiceGUI 后，Web 前端只调用 `/api/v1/*`。
+移除 NiceGUI 后，内置 Web Console 只调用 `/api/v1/*`，访问路径为
+`/console/`。页面由 FastAPI `StaticFiles` 同源托管，使用原生 HTML、CSS 和
+JavaScript ES Module，不需要 Node.js、前端构建步骤或单独进程。前端不包含任务执行
+逻辑，也不直接访问配置文件、SQLite 或日志目录。
 
-第一阶段可以仅提供 FastAPI `/docs`；如果继续提供图形界面，则使用独立静态前端，并由 FastAPI `StaticFiles` 托管构建产物。前端不包含任务执行逻辑。
+Console 第一版包括：
+
+- Server 概览和近期任务。
+- 一次性签到以及 signer、monitor、automation 持久任务的启动和停止。
+- Signer/Monitor JSON 配置的查看、校验、保存和删除。
+- 签到记录、用户缓存和日志 tail。
+
+Automation 支持 JSON/YAML 和自定义 handler，因此配置编辑仍由现有 CLI 管理；
+Console 可以通过手动输入配置名启动 automation 任务。任务状态每 2.5 秒轮询，日志仅在
+用户启用自动刷新时每 4 秒轮询，第一版不引入 WebSocket 或 SSE。
 
 ## 4. 模块与职责
 
@@ -121,6 +133,10 @@ tg_signer/
 │   ├── app.py
 │   ├── routes.py
 │   └── schemas.py
+├── console/
+│   ├── index.html
+│   ├── app.css
+│   └── app.js
 ├── services.py
 ├── task_manager.py
 ├── core.py
@@ -138,6 +154,10 @@ tg_signer/
   - 配置、用户、记录、日志、一次性操作和持续任务接口。
 - `api/schemas.py`
   - API 请求、响应和错误模型。
+- `console/`
+  - FastAPI 同源托管的静态管理页面。
+  - 使用 Bearer Token 调用 API；Token 仅保存在当前标签页的 `sessionStorage`。
+  - 对 API 返回的日志、配置名和错误信息使用文本节点渲染，避免 HTML 注入。
 - `services.py`
   - 从 `webui/data.py` 提取与 UI 无关的数据操作。
   - 复用 `SignConfigV3`、`MonitorConfig` 和现有兼容迁移逻辑。
@@ -305,8 +325,17 @@ class TaskManager:
 - `UserMonitor.run()` 和 `UserAutomation.run()` 不再依赖全局 `idle()` 作为唯一等待方式。
 - 持续 worker 接收 `asyncio.Event`，通过 `await stop_event.wait()` 等待停止。
 - worker 注册的所有 Telegram handler 都在 `finally` 中移除。
-- `UserSigner` 的 handler 在进入调度循环前只注册一次，不能在每次 cron 循环中重复
-  添加。
+- 同一 Telegram Client 上的每个 worker 使用独立 dispatcher group；同一 worker 的
+  `MessageHandler` 和 `EditedMessageHandler` 可以共用该 group。注册和删除必须同时携带
+  `(handler, group)`，保证重叠监听同一 Chat 的任务都能收到更新，且停止一个任务不会
+  影响其他任务。
+- handler 清理分为逻辑失效和物理删除两步：worker 退出时先同步标记其 handler 已失效，
+  callback 入口必须拒绝后续更新；随后在 dispatcher lock 下删除 handler。物理删除如果
+  被 worker 取消打断，由共享 Client 持有清理任务并在锁释放后完成，避免产生仍会执行业务
+  的残留 handler 或无人读取的后台异常。
+- `UserSigner` 在 cron 休眠期间释放 Telegram Client；每轮活跃执行进入 Client 上下文后
+  注册一次 handler，退出前精确移除。后续轮次可以重新注册相同 handler 对象，但不能在
+  dispatcher 中累积或跨 Client 上下文残留。
 - worker 创建的 timer/startup 子任务在退出时取消并等待。
 - `TaskManager.stop()` 先设置停止事件，超时后才使用 `asyncio.Task.cancel()`。
 - signer 的长时间 sleep 改为等待“停止事件或下次执行时间”，保证能立即响应正常
@@ -464,6 +493,10 @@ Telegram Client 的跨进程排他键与现有 Client 注册表一致：文件 s
   当前用户读取和写入。如果平台无法保证权限，Server 拒绝启动并提示显式配置。
 - 使用 `Authorization: Bearer <token>`，服务端用 `secrets.compare_digest()` 比较。
 - CORS 默认关闭；启用 Web 时只允许明确配置的来源。
+- `/console/` 静态外壳可以匿名加载，但所有业务数据仍通过要求 Bearer Token 的 API
+  获取。页面不把 Token 放入 URL 或持久化到 `localStorage`。
+- Console 静态响应设置 CSP、`Referrer-Policy: no-referrer` 和
+  `X-Content-Type-Options: nosniff`。
 - `/docs` 和 `/openapi.json` 同样需要鉴权，或允许通过启动配置关闭。
 - 非 loopback 部署必须位于可信私网，或通过反向代理提供 TLS；Bearer Token 不能在
   不可信网络上通过明文 HTTP 传输。
@@ -536,6 +569,7 @@ NiceGUI 移除后删除：
 - 配置、用户、记录和日志接口。
 - 运行中配置的更新和删除返回 `409`。
 - 一次性操作成功、Telegram 异常和超时。
+- Console 根路径重定向、静态资源、Content-Type 和安全响应头。
 
 大部分 API 测试直接调用 ASGI 应用，不连接真实 Telegram。另增加一个 Uvicorn
 子进程冒烟测试，覆盖启动、ready、固定单 worker、SIGTERM 和 lifespan 清理。
@@ -562,7 +596,10 @@ NiceGUI 移除后删除：
 
 ### 14.5 Worker 与进程锁测试
 
-- signer 多次 cron 循环不会重复注册 handler。
+- signer 每轮 cron 活跃执行只注册一次 handler，退出 Client 上下文后完整移除，多轮执行
+  不会累积 handler。
+- dispatcher lock 被占用且 worker 被强制取消时，handler 先逻辑失效；锁释放后由 Client
+  完成物理删除，并读取后台清理异常。
 - monitor/automation 停止后移除 handler 并等待所有子任务结束。
 - worker 和 Client 在当前运行事件循环中创建和关闭。
 - 两个不同 workdir 使用相同 `(session_dir, account)` 时仍会发生锁冲突。

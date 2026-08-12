@@ -94,9 +94,7 @@ def setup_login_test(monkeypatch, core, dialogs):
 
 
 def test_get_client_caching(tmp_path):
-    """get_client should return the same instance for the same key and different
-    instances for different keys.
-    """
+    """get_client 应为相同键返回同一实例，为不同键返回不同实例。"""
     import tg_signer.core as core
 
     name = "acct"
@@ -104,7 +102,7 @@ def test_get_client_caching(tmp_path):
     client2 = get_client(name=name, workdir=tmp_path)
     assert client1 is client2
 
-    # different name -> different key -> different instance
+    # 不同名称对应不同键和不同实例。
     client3 = get_client(name="other", workdir=tmp_path)
     assert client3 is not client1
 
@@ -201,16 +199,17 @@ def test_chat_has_forum_topics_returns_false_for_direct_chat():
 async def test_client_context_manager_reference_counting_and_start_stop(
     monkeypatch, tmp_path
 ):
-    """Test that entering/exiting the async context manager updates reference
-    counts, calls start only once for nested entries, and calls stop after
-    the final exit. We monkeypatch start/stop to avoid network operations.
+    """验证进入和退出异步上下文管理器时会更新引用计数。
+
+    嵌套进入时只调用一次 start，并在最后退出后调用 stop。通过 monkeypatch
+    替换 start 和 stop，以避免网络操作。
     """
     import tg_signer.core as core
 
     start_stop_calls = []
 
     async def fake_start(self):
-        # small yield to ensure proper async behavior
+        # 主动让出一次事件循环，确保异步行为正确。
         await asyncio.sleep(0)
         start_stop_calls.append("start")
         self._fake_started = True
@@ -232,33 +231,33 @@ async def test_client_context_manager_reference_counting_and_start_stop(
     assert len(core._CLIENT_INSTANCES) == 1
     assert key in core._CLIENT_INSTANCES
 
-    # enter outer context
+    # 进入外层上下文。
     async with client as c1:
         assert c1 is client
-        # refcount should be 1
+        # 引用计数应为 1。
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-        # nested enter should not call start again
+        # 嵌套进入时不应再次调用 start。
         async with client as c2:
             assert c2 is client
             assert core._CLIENT_REFS[key] == 2
             assert getattr(client, "_fake_started", False) is True
 
-        # after inner exit refcount back to 1 and still started
+        # 退出内层上下文后引用计数恢复为 1，Client 仍保持启动。
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-    # after outer exit refcount should be 0 and stop should have been called
+    # 退出外层上下文后引用计数应为 0，并且应已调用 stop。
     assert core._CLIENT_REFS[key] == 0
     assert getattr(client, "_fake_started", False) is False
 
-    # ensure start and stop each called exactly once
+    # 确保 start 和 stop 都只调用一次。
     assert start_stop_calls.count("start") == 1
     assert start_stop_calls.count("stop") == 1
 
-    # Keep the stopped instance cached so later workers in the same Server
-    # process reuse one Client for this Telegram session.
+    # 缓存已停止的实例，使同一 Server 进程中的后续 worker 可以为该 Telegram session
+    # 复用同一个 Client。
     assert core._CLIENT_INSTANCES[key] is client
 
 
@@ -323,9 +322,7 @@ async def test_client_context_manager_ignores_connection_error_during_stop(
 async def test_login_bootstrap_is_shared_between_concurrent_workers(
     monkeypatch, signer_factory
 ):
-    """Concurrent workers with the same account should only perform one
-    get_me/get_dialogs login bootstrap.
-    """
+    """同一账户的并发 worker 应只执行一次 get_me/get_dialogs 登录初始化。"""
     import tg_signer.core as core
 
     calls = {"get_me": 0, "get_dialogs": 0, "save_session_string": 0}

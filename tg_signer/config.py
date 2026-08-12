@@ -73,7 +73,7 @@ def pad_text_to_width(text: str, target_width: int, align: str = "left") -> str:
         return text + " " * padding_needed
     elif align == "right":
         return " " * padding_needed + text
-    else:  # center
+    else:  # 居中
         left_padding = padding_needed // 2
         right_padding = padding_needed - left_padding
         return " " * left_padding + text + " " * right_padding
