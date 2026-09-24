@@ -40,6 +40,7 @@ class TaskSpec:
     task_name: str
     account: str
     num_of_dialogs: int = 20
+    folder: str | None = None
     options: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -71,6 +72,7 @@ class ManagedTask:
             "task_name": self.spec.task_name,
             "account": self.spec.account,
             "num_of_dialogs": self.spec.num_of_dialogs,
+            "folder": self.spec.folder,
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -279,6 +281,7 @@ class WorkerRuntime:
                 only_once=spec.mode == "one_shot",
                 force_rerun=spec.mode == "one_shot",
                 stop_event=stop_event,
+                folder=spec.folder,
             )
         if spec.mode != "persistent":
             raise ValueError(f"{spec.kind} 不支持一次性运行模式")
@@ -286,10 +289,18 @@ class WorkerRuntime:
             from tg_signer.core import UserMonitor
 
             worker = UserMonitor(**common)
-            return await worker.run(spec.num_of_dialogs, stop_event=stop_event)
+            return await worker.run(
+                spec.num_of_dialogs,
+                stop_event=stop_event,
+                folder=spec.folder,
+            )
         if spec.kind == "automation":
             from tg_signer.automation import UserAutomation
 
             worker = UserAutomation(**common)
-            return await worker.run(spec.num_of_dialogs, stop_event=stop_event)
+            return await worker.run(
+                spec.num_of_dialogs,
+                stop_event=stop_event,
+                folder=spec.folder,
+            )
         raise ValueError(f"不支持的任务类型: {spec.kind}")

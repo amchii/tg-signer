@@ -13,6 +13,22 @@ class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _normalize_folder(value: str | None) -> str | None:
+    """规范化 Folder 选择器（名称或 ID）。
+
+    Folder 名称允许空格等普通字符，因此不复用文件资源名校验，只做空白与空字符
+    级别的防御；选择器最终由 ``core._select_chat_folder`` 解析。
+    """
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("folder 不能为空字符串")
+    if "\x00" in normalized:
+        raise ValueError("folder 不能包含空字符")
+    return normalized
+
+
 class ErrorDetail(ApiModel):
     code: str
     message: str
@@ -65,6 +81,7 @@ class TaskCreateRequest(ApiModel):
     task_name: str
     account: str | None = None
     num_of_dialogs: int = Field(default=20, ge=1, le=1_000)
+    folder: str | None = None
 
     @field_validator("task_name")
     @classmethod
@@ -76,6 +93,11 @@ class TaskCreateRequest(ApiModel):
     def validate_account(cls, value: str | None) -> str | None:
         return validate_resource_name(value) if value is not None else None
 
+    @field_validator("folder")
+    @classmethod
+    def validate_folder(cls, value: str | None) -> str | None:
+        return _normalize_folder(value)
+
 
 class TaskResponse(ApiModel):
     id: str
@@ -84,6 +106,7 @@ class TaskResponse(ApiModel):
     task_name: str
     account: str
     num_of_dialogs: int
+    folder: str | None = None
     status: TaskStatus
     started_at: datetime
     finished_at: datetime | None = None
@@ -95,6 +118,7 @@ class RunOnceRequest(ApiModel):
     task_name: str
     account: str | None = None
     num_of_dialogs: int = Field(default=50, ge=1, le=1_000)
+    folder: str | None = None
 
     @field_validator("task_name")
     @classmethod
@@ -105,6 +129,11 @@ class RunOnceRequest(ApiModel):
     @classmethod
     def validate_account(cls, value: str | None) -> str | None:
         return validate_resource_name(value) if value is not None else None
+
+    @field_validator("folder")
+    @classmethod
+    def validate_folder(cls, value: str | None) -> str | None:
+        return _normalize_folder(value)
 
 
 class ChatTarget(ApiModel):

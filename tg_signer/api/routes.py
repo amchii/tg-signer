@@ -296,6 +296,7 @@ async def start_task(payload: TaskCreateRequest, request: Request):
                 task_name=payload.task_name,
                 account=account,
                 num_of_dialogs=payload.num_of_dialogs,
+                folder=payload.folder,
             )
         )
     except TaskConflictError as exc:
@@ -339,6 +340,7 @@ async def run_once(payload: RunOnceRequest, request: Request):
                 task_name=payload.task_name,
                 account=_account(payload.account, settings.account),
                 num_of_dialogs=payload.num_of_dialogs,
+                folder=payload.folder,
             )
         )
     except TaskConflictError as exc:

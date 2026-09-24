@@ -203,6 +203,98 @@ def test_run_once_returns_accepted_and_completed_result(api_settings, monkeypatc
         assert result.json()["result"] == {"task": "daily"}
 
 
+def test_task_start_forwards_folder_selector(api_settings, monkeypatch):
+    observed = {}
+
+    async def fake_run(_self, spec, stop_event):
+        observed["spec"] = spec
+        await stop_event.wait()
+
+    monkeypatch.setattr(WorkerRuntime, "run", fake_run)
+    app = create_app(api_settings)
+    with TestClient(app) as client:
+        client.put(
+            "/api/v1/configs/signer/daily",
+            headers=AUTH,
+            json=signer_payload(),
+        )
+        started = client.post(
+            "/api/v1/tasks",
+            headers=AUTH,
+            json={
+                "kind": "signer",
+                "task_name": "daily",
+                "account": "acct",
+                "num_of_dialogs": 20,
+                "folder": " Sign ",
+            },
+        )
+        assert started.status_code == 201
+        assert started.json()["folder"] == "Sign"
+        task_id = started.json()["id"]
+        try:
+            for _ in range(50):
+                if "spec" in observed:
+                    break
+                time.sleep(0.01)
+            assert observed["spec"].folder == "Sign"
+            assert observed["spec"].num_of_dialogs == 20
+            shown = client.get(f"/api/v1/tasks/{task_id}", headers=AUTH)
+            assert shown.json()["folder"] == "Sign"
+        finally:
+            client.post(f"/api/v1/tasks/{task_id}/stop", headers=AUTH)
+
+
+def test_run_once_forwards_folder_selector(api_settings, monkeypatch):
+    observed = {}
+
+    async def fake_run(_self, spec, _stop_event):
+        observed["spec"] = spec
+        return {"task": spec.task_name}
+
+    monkeypatch.setattr(WorkerRuntime, "run", fake_run)
+    app = create_app(api_settings)
+    with TestClient(app) as client:
+        client.put(
+            "/api/v1/configs/signer/daily",
+            headers=AUTH,
+            json=signer_payload(),
+        )
+        accepted = client.post(
+            "/api/v1/actions/run-once",
+            headers=AUTH,
+            json={"task_name": "daily", "folder": "7"},
+        )
+        assert accepted.status_code == 202
+        assert accepted.json()["folder"] == "7"
+        task_id = accepted.json()["id"]
+
+        result = None
+        for _ in range(20):
+            result = client.get(f"/api/v1/tasks/{task_id}", headers=AUTH)
+            if result.json()["status"] == "completed":
+                break
+            time.sleep(0.01)
+        assert result is not None
+        assert result.json()["folder"] == "7"
+
+    assert observed["spec"].folder == "7"
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/api/v1/tasks", {"kind": "signer", "task_name": "daily", "folder": "  "}),
+        ("/api/v1/actions/run-once", {"task_name": "daily", "folder": "\x00"}),
+    ],
+)
+def test_blank_folder_selector_is_rejected(api_client, path, payload):
+    response = api_client.post(path, headers=AUTH, json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
 def test_large_schedule_batch_is_submitted_to_task_manager(api_settings, monkeypatch):
     async def fake_run(_self, spec, _stop_event):
         return spec.options["payload"]

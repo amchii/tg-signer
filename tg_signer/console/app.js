@@ -672,6 +672,8 @@ async function submitTask(event) {
   };
   const account = $("#task-account").value.trim();
   if (account) payload.account = account;
+  const folder = $("#task-folder").value.trim();
+  if (folder) payload.folder = folder;
   if (!payload.task_name) {
     $("#task-form-error").textContent = "请输入配置名称。";
     return;

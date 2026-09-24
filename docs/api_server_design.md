@@ -407,9 +407,15 @@ POST   /api/v1/tasks/{task_id}/stop
   "kind": "automation",
   "task_name": "my_automation",
   "account": "my_account",
-  "num_of_dialogs": 20
+  "num_of_dialogs": 20,
+  "folder": "Sign"
 }
 ```
+
+`folder` 为可选字段，语义等价于 CLI 的 `--from-folder`，可填 Folder 名称或 ID。
+指定后从该 Folder 手动添加或置顶的对话发现目标，`num_of_dialogs` 不再生效；包含
+动态规则的 Folder 会在任务运行时报 `ChatFolderError`，任务状态变为 `failed`。
+`run-once` 请求同样支持 `folder`，任务的创建响应与查询接口会回显该字段。
 
 ### 8.5 一次性操作
 

@@ -27,6 +27,7 @@ async def test_one_shot_task_completes_with_result():
             mode="one_shot",
             task_name="daily",
             account="acct",
+            folder="Sign",
         )
     )
     await task.asyncio_task
@@ -35,6 +36,7 @@ async def test_one_shot_task_completes_with_result():
     assert task.result == {"ok": True}
     assert task.finished_at is not None
     assert (await manager.get(task.id)).to_dict()["status"] == "completed"
+    assert task.to_dict()["folder"] == "Sign"
 
 
 @pytest.mark.asyncio
@@ -246,6 +248,51 @@ async def test_worker_runtime_creates_worker_in_running_loop(tmp_path, monkeypat
     assert observed["args"] == (42,)
     assert observed["kwargs"]["only_once"] is True
     assert observed["kwargs"]["stop_event"] is stop_event
+    assert observed["kwargs"]["folder"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "worker_path"),
+    [
+        ("signer", "tg_signer.core.UserSigner"),
+        ("monitor", "tg_signer.core.UserMonitor"),
+        ("automation", "tg_signer.automation.UserAutomation"),
+    ],
+)
+async def test_worker_runtime_forwards_folder_selector(
+    tmp_path,
+    monkeypatch,
+    kind,
+    worker_path,
+):
+    observed = {}
+
+    class FakeWorker:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def run(self, *args, **kwargs):
+            observed["args"] = args
+            observed["kwargs"] = kwargs
+            return "done"
+
+    monkeypatch.setattr(worker_path, FakeWorker)
+    runtime = WorkerRuntime(workdir=tmp_path, session_dir=tmp_path / "sessions")
+    spec = TaskSpec(
+        kind=kind,
+        mode="persistent",
+        task_name="daily",
+        account="acct",
+        num_of_dialogs=17,
+        folder="Sign",
+    )
+
+    result = await runtime.run(spec, asyncio.Event())
+
+    assert result == "done"
+    assert observed["args"] == (17,)
+    assert observed["kwargs"]["folder"] == "Sign"
 
 
 @pytest.mark.asyncio

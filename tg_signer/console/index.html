@@ -309,6 +309,11 @@
               <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
             </div>
           </div>
+          <div class="field">
+            <label for="task-folder">Folder（可选）</label>
+            <input id="task-folder" autocomplete="off" placeholder="留空则使用扫描对话数，可填 Folder 名称或 ID">
+            <small>指定后从该 Folder 手动添加的对话发现目标，扫描对话数不再生效；不支持动态规则 Folder。</small>
+          </div>
           <p class="form-error" id="task-form-error" role="alert"></p>
         </div>
         <div class="dialog-footer">
