@@ -172,10 +172,11 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         self,
         num_of_dialogs: int = 20,
         stop_event: asyncio.Event | None = None,
+        folder: Optional[str] = None,
     ):
         with self.session_lease():
             if self.user is None:
-                await self.login(num_of_dialogs, print_chat=True)
+                await self.login(num_of_dialogs, print_chat=True, folder=folder)
 
             cfg = self.load_config(self.cfg_cls)
             if cfg.requires_ai:

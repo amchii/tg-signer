@@ -1,3 +1,4 @@
+import inspect
 from typing import AsyncGenerator, Union
 
 import pyrogram
@@ -7,8 +8,9 @@ from pyrogram import raw, types, utils
 class SafeGetForumTopics:
     """临时规避 Kurigram 论坛话题分页问题。
 
-    Kurigram 2.2.19 在页面最后一个话题没有 ``top_message`` 时可能抛出
-    ``AttributeError``。保持此补丁独立，以便上游修复后移除。
+    Kurigram 在页面最后一个话题没有 ``top_message`` 时可能抛出 ``AttributeError``；
+    其 ``ForumTopic._parse`` 在 2.2.25 起由同步改为异步。保持该兼容补丁独立，
+    以便上游不再需要时移除。
     """
 
     async def get_forum_topics(
@@ -52,6 +54,8 @@ class SafeGetForumTopics:
                 parsed_topic = types.ForumTopic._parse(
                     self, topic, messages, users, chats
                 )
+                if inspect.isawaitable(parsed_topic):
+                    parsed_topic = await parsed_topic
                 if parsed_topic is None or parsed_topic.id in seen_topic_ids:
                     continue
                 seen_topic_ids.add(parsed_topic.id)
