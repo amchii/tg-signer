@@ -119,6 +119,7 @@ This file guides agents/developers collaborating in the `tg-signer` repository. 
 - Run `tox` for cross-Python validation when needed (`py310`, `py311`, `py312`).
 
 ## Change Strategy
+- Avoid excessive defensive design. Do not add business restrictions, approval steps, or complex fallback logic based on assumptions.
 - Automation first: new rule-driven capabilities should go into `tg_signer/automation/`. Do not keep expanding the responsibility surface of `monitor`.
 - Preserve compatibility: when changing config models, keep the `BaseJSONConfig.load()` compatibility chain working, especially the migration logic for `SignConfigV1/V2/V3`.
 - SQLite is the source of truth for record storage: when changing check-in record logic, prefer extending `SignRecordStore` and schema migration rather than making JSON the primary storage again.
