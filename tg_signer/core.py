@@ -8,6 +8,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from datetime import time as dt_time
+from traceback import format_tb
 from typing import (
     Annotated,
     Awaitable,
@@ -63,7 +64,7 @@ from tg_signer.config import (
 )
 
 from ._kurigram import SafeGetForumTopics
-from .ai_tools import AITools, OpenAIConfigManager
+from .ai_tools import AIRequestError, AITools, OpenAIConfigManager
 from .notification.server_chan import sc_send
 from .sign_record_store import SignRecordStore
 from .utils import UserInput, get_now, print_to_user
@@ -1119,7 +1120,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.log(f"等待处理动作: {action}")
             await self.wait_for(chat, action)
             self.log(f"处理完成: {action}")
-            self.context.waiting_message = None
             await asyncio.sleep(chat.action_interval)
 
     async def run(
@@ -1182,13 +1182,23 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     route_key = await self.resolve_chat_route_key(chat)
                     self.context.sign_chats[route_key].append(chat)
                     await self.sign_a_chat(chat)
-                except errors.RPCError as _e:
-                    self.log(f"签到失败: {_e} \nchat: \n{chat}")
-                    logger.warning(_e, exc_info=True)
-                    continue
-
-                if route_key is not None:
-                    self.context.chat_messages[route_key].clear()
+                except (ConnectionError, TimeoutError):
+                    # Telegram 连接异常交给账号级循环退避重试。
+                    raise
+                except Exception as exc:
+                    detail = (
+                        str(exc)
+                        if isinstance(exc, AIRequestError)
+                        else type(exc).__name__
+                    )
+                    stack = "".join(format_tb(exc.__traceback__)).rstrip()
+                    self.log(
+                        f"聊天 {chat.chat_id} 签到失败，跳过当前聊天（{detail}）\n{stack}",
+                        level="WARNING",
+                    )
+                finally:
+                    if route_key is not None:
+                        self.context.chat_messages[route_key].clear()
                 await asyncio.sleep(config.sign_interval)
             self.persist_sign_record(sign_record, str(now.date()), now.isoformat())
 
@@ -1470,37 +1480,42 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             )
         route_key = self.get_runtime_route_key(chat)
         self.context.waiter.add(route_key)
-        start = time.perf_counter()
-        last_message = None
-        while time.perf_counter() - start < timeout:
-            await asyncio.sleep(0.3)
-            messages_dict = self.context.chat_messages.get(route_key)
-            if not messages_dict:
-                continue
-            messages = list(messages_dict.values())
-            # 暂无新消息
-            if messages[-1] == last_message:
-                continue
-            last_message = messages[-1]
-            for message in messages:
-                if message is None:
+        try:
+            start = time.perf_counter()
+            last_message = None
+            while time.perf_counter() - start < timeout:
+                await asyncio.sleep(0.3)
+                messages_dict = self.context.chat_messages.get(route_key)
+                if not messages_dict:
                     continue
-                self.context.waiting_message = message
-                ok = False
-                if isinstance(action, ClickKeyboardByTextAction):
-                    ok = await self._click_keyboard_by_text(action, message)
-                elif isinstance(action, ReplyByCalculationProblemAction):
-                    ok = await self._reply_by_calculation_problem(action, message)
-                elif isinstance(action, ChooseOptionByImageAction):
-                    ok = await self._choose_option_by_image(action, message, messages)
-                if ok:
-                    self.context.waiter.sub(route_key)
-                    # 将消息ID对应value置为None，保证收到消息的编辑时消息所处的顺序
-                    self.context.chat_messages[route_key][message.id] = None
-                    return None
-                self.log(f"忽略消息: {readable_message(message)}")
-        self.log(f"等待超时: \nchat: \n{chat} \naction: {action}", level="WARNING")
-        return None
+                messages = list(messages_dict.values())
+                # 暂无新消息
+                if messages[-1] == last_message:
+                    continue
+                last_message = messages[-1]
+                for message in messages:
+                    if message is None:
+                        continue
+                    self.context.waiting_message = message
+                    ok = False
+                    if isinstance(action, ClickKeyboardByTextAction):
+                        ok = await self._click_keyboard_by_text(action, message)
+                    elif isinstance(action, ReplyByCalculationProblemAction):
+                        ok = await self._reply_by_calculation_problem(action, message)
+                    elif isinstance(action, ChooseOptionByImageAction):
+                        ok = await self._choose_option_by_image(
+                            action, message, messages
+                        )
+                    if ok:
+                        # 保留消息 ID 的位置，以便处理后续编辑。
+                        self.context.chat_messages[route_key][message.id] = None
+                        return None
+                    self.log(f"忽略消息: {readable_message(message)}")
+            self.log(f"等待超时: \nchat: \n{chat} \naction: {action}", level="WARNING")
+            return None
+        finally:
+            self.context.waiter.sub(route_key)
+            self.context.waiting_message = None
 
     async def request_callback_answer(
         self,

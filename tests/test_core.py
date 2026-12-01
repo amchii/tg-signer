@@ -1,11 +1,15 @@
 import asyncio
 import json
+import logging
 import pathlib
+from functools import partial
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
 from pyrogram import raw
 from pyrogram.types import (
     Chat,
@@ -18,6 +22,8 @@ from pyrogram.types import (
 )
 
 from tests.telegram import make_dialog, make_photo, make_raw_topic
+from tg_signer import ai_tools
+from tg_signer.cli import signer as signer_cli
 from tg_signer.config import (
     ChooseOptionByImageAction,
     ClickKeyboardByTextAction,
@@ -1466,3 +1472,204 @@ def test_normal_run_skips_username_resolution_errors_per_chat(
     asyncio.run(signer.normal_run(only_once=True))
 
     assert signed_chats == [123456]
+
+
+def test_normal_run_skips_failing_chat_after_send_error(
+    signer_factory, telegram_server
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=1,
+                    action_interval=0,
+                    actions=[
+                        SendTextAction(text="start"),
+                        SendTextAction(text="must skip"),
+                    ],
+                ),
+                SignChatV3(
+                    chat_id=2, action_interval=0, actions=[SendTextAction(text="next")]
+                ),
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    signer.send_message = AsyncMock(side_effect=[OSError("chat action failed"), None])
+
+    signer.app_run(asyncio.wait_for(signer.run_once(0), timeout=5))
+
+    assert [call.args[:2] for call in signer.send_message.await_args_list] == [
+        (1, "start"),
+        (2, "next"),
+    ]
+    assert signer.load_sign_record()
+
+
+@pytest.mark.parametrize("transport_error", [ConnectionError, TimeoutError])
+def test_normal_run_retries_after_telegram_transport_failure(
+    signer_factory, telegram_server, monkeypatch, transport_error
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=chat_id,
+                    action_interval=0,
+                    actions=[SendTextAction(text="checkin")],
+                )
+                for chat_id in (1, 2)
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+    records_at_backoff = []
+    sleep = asyncio.sleep
+
+    async def send_message(chat_id, *_args, **_kwargs):
+        connection = len(telegram_server.started)
+        attempts.append((connection, chat_id))
+        if connection == 1:
+            raise transport_error("Telegram transport interrupted")
+
+    async def skip_retry_delay(delay):
+        if delay == 30:
+            records_at_backoff.append(signer.load_sign_record())
+        else:
+            await sleep(delay)
+
+    monkeypatch.setattr(signer.app, "send_message", send_message)
+    monkeypatch.setattr(asyncio, "sleep", skip_retry_delay)
+
+    signer.app_run(asyncio.wait_for(signer.normal_run(only_once=True), timeout=5))
+
+    assert records_at_backoff == [{}]
+    assert attempts == [(1, 1), (2, 1), (2, 2)]
+    assert signer.load_sign_record()
+
+
+@pytest.mark.parametrize(
+    ("action", "status_code", "payload", "expected_error"),
+    [
+        pytest.param(
+            ReplyByCalculationProblemAction(),
+            400,
+            {"error": {"message": "invalid model with a test secret"}},
+            "BadRequestError (HTTP 400)",
+            id="invalid-model",
+        ),
+        pytest.param(
+            ChooseOptionByImageAction(),
+            200,
+            {"choices": [{"message": {"content": '{"reason": "test secret"}'}}]},
+            "KeyError",
+            id="missing-image-option",
+        ),
+    ],
+)
+def test_multi_run_skips_only_chat_with_ai_failure(
+    signer_factory,
+    telegram_server,
+    monkeypatch,
+    caplog,
+    action,
+    status_code,
+    payload,
+    expected_error,
+):
+    logger = logging.getLogger("tg-signer")
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "propagate", True)
+    caplog.set_level(logging.WARNING, logger=logger.name)
+
+    failing = signer_factory(
+        account="failing", session_string=telegram_server.session_string
+    )
+    failing.user = User(id=1)
+    failing.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=1,
+                    action_interval=0,
+                    actions=[
+                        SendTextAction(text="start"),
+                        action,
+                        SendTextAction(text="must skip"),
+                    ],
+                ),
+                SignChatV3(
+                    chat_id=2, action_interval=0, actions=[SendTextAction(text="next")]
+                ),
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    failing.ensure_ai_cfg = lambda: {"api_key": "test-key"}
+    failing.app.download_media = AsyncMock(return_value=BytesIO(b"image"))
+    failing.request_callback_answer = AsyncMock()
+    message = Message(
+        id=7,
+        chat=Chat(id=1),
+        caption="2 + 2 = ?",
+        photo=make_photo(file_id="photo-id"),
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("4", callback_data="four")]]
+        ),
+    )
+    next_chat_started = asyncio.Event()
+    healthy_finished = asyncio.Event()
+
+    async def send_message(chat_id, text, *_args, **_kwargs):
+        if chat_id == 1 and text == "start":
+            await failing._on_message(failing.app, message)
+        elif chat_id == 2:
+            next_chat_started.set()
+
+    async def run_healthy_account(*_args, **_kwargs):
+        await asyncio.wait_for(next_chat_started.wait(), timeout=5)
+        healthy_finished.set()
+
+    failing.send_message = AsyncMock(side_effect=send_message)
+    failing.run = partial(failing.run, only_once=True)
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(status_code, json=payload))
+    client = AsyncOpenAI(
+        api_key="test-key",
+        base_url="https://offline.invalid/v1",
+        http_client=httpx.AsyncClient(transport=transport),
+        max_retries=0,
+    )
+    monkeypatch.setattr(ai_tools, "get_openai_client", lambda **_kwargs: client)
+    workers = {"failing": failing, "healthy": SimpleNamespace(run=run_healthy_account)}
+    monkeypatch.setattr(
+        signer_cli, "get_signer", lambda _task, ctx, loop: workers[ctx["account"]]
+    )
+    try:
+        signer_cli.run_signers(
+            [("task", {"account": account}) for account in workers], 0, None
+        )
+    finally:
+        failing.loop.run_until_complete(client.close())
+
+    assert [call.args[:2] for call in failing.send_message.await_args_list] == [
+        (1, "start"),
+        (2, "next"),
+    ]
+    assert healthy_finished.is_set()
+    failing.request_callback_answer.assert_not_awaited()
+    assert failing.context.waiting_message is None
+    assert not failing.context.waiter
+    assert not failing.context.chat_messages[(1, None)]
+    assert failing.load_sign_record()
+    assert "聊天 1 签到失败，跳过当前聊天" in caplog.text
+    assert expected_error in caplog.text
+    assert "test secret" not in caplog.text

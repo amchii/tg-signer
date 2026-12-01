@@ -16,6 +16,10 @@ from tg_signer.utils import UserInput, print_to_user
 DEFAULT_MODEL = "gpt-4o"
 
 
+class AIRequestError(RuntimeError):
+    """A model request failed, with details safe to log."""
+
+
 def encode_image(image: bytes):
     return base64.b64encode(image).decode("utf-8")
 
@@ -108,6 +112,21 @@ class AITools:
         )
         self.default_model = cfg.get("model") or DEFAULT_MODEL
 
+    async def _create_completion(self, client: "AsyncOpenAI", **kwargs):
+        from openai import APIStatusError, OpenAIError
+
+        client = client or self.client
+        if client is None:
+            raise AIRequestError("无法初始化大模型客户端")
+
+        try:
+            return await client.chat.completions.create(**kwargs)
+        except OpenAIError as exc:
+            detail = type(exc).__name__
+            if isinstance(exc, APIStatusError):
+                detail += f" (HTTP {exc.status_code})"
+            raise AIRequestError(detail) from exc
+
     async def choose_option_by_image(
         self,
         image: bytes,
@@ -124,7 +143,6 @@ class AITools:
     }
     option字段表示你选择的选项。
     """
-        client = client or self.client
         model = model or self.default_model
         text_query = f"问题为：{query}, 选项为：{json.dumps(options)}。"
         messages = [
@@ -142,8 +160,8 @@ class AITools:
                 ],
             },
         ]
-        # noinspection PyTypeChecker
-        completion = await client.chat.completions.create(
+        completion = await self._create_completion(
+            client,
             messages=messages,
             model=model,
             response_format={"type": "json_object"},
@@ -163,14 +181,13 @@ class AITools:
         temperature=0.1,
     ) -> str:
         model = model or self.default_model
-        client = client or self.client
         messages = []
         if sys_prompt:
             messages.append({"role": "system", "content": sys_prompt})
         text = f"问题是: {query}\n\n只需要给出答案，不要解释，不要输出任何其他内容。The answer is:"
         messages.append({"role": "user", "content": text})
-        # noinspection PyTypeChecker
-        completion = await client.chat.completions.create(
+        completion = await self._create_completion(
+            client,
             messages=messages,
             model=model,
             stream=False,
