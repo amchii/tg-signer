@@ -2,6 +2,10 @@
 
 ## 版本变动日志
 
+### 0.9.3
+
+- 修复单个聊天签到失败（例如大模型请求出错）导致整轮签到中断的问题。跳过失败的聊天后继续签到其余聊天，并清理消息等待状态（#146）
+
 ### 0.9.2
 
 - 固定依赖 `kurigram==2.2.27`，适配新版事件循环接口，修复登录和任务启动失败的问题（#145）
@@ -109,6 +113,10 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.9.3
+
+- Fix check-in runs ending early when one chat fails, such as after an AI request error. Skip the failed chat, clear its message wait state, and continue with the remaining chats (#146).
 
 ### 0.9.2
 
