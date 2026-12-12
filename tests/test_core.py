@@ -2,11 +2,12 @@ import asyncio
 import json
 import logging
 from functools import partial
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from openai import AsyncOpenAI
 from pyrogram import raw
@@ -1654,11 +1655,24 @@ def test_multi_run_skips_only_chat_with_ai_failure(
     failing.send_message = AsyncMock(side_effect=send_message)
     failing.run = partial(failing.run, only_once=True)
 
-    transport = httpx.MockTransport(lambda _: httpx.Response(status_code, json=payload))
+    # 让 OpenAI SDK 自行选择传输层，只在本机模拟 HTTP 响应。
+    class ModelResponse(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    server = HTTPServer(("127.0.0.1", 0), ModelResponse)
+    server.timeout = 5
+    thread = Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     client = AsyncOpenAI(
         api_key="test-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.AsyncClient(transport=transport),
+        base_url=f"http://127.0.0.1:{server.server_port}/v1",
         max_retries=0,
     )
     monkeypatch.setattr(ai_tools, "get_openai_client", lambda **_kwargs: client)
@@ -1672,6 +1686,8 @@ def test_multi_run_skips_only_chat_with_ai_failure(
         )
     finally:
         failing.loop.run_until_complete(client.close())
+        thread.join()
+        server.server_close()
 
     assert [call.args[:2] for call in failing.send_message.await_args_list] == [
         (1, "start"),
@@ -1686,3 +1702,19 @@ def test_multi_run_skips_only_chat_with_ai_failure(
     assert "聊天 1 签到失败，跳过当前聊天" in caplog.text
     assert expected_error in caplog.text
     assert "test secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_signer_does_not_count_timeout_or_callback_failure(signer_factory):
+    from tg_signer.core import WorkerError
+
+    worker = signer_factory()
+    action = ClickKeyboardByTextAction(text="签到")
+    chat = SignChatV3(chat_id=1, actions=[action])
+    with pytest.raises(WorkerError, match="等待签到消息超时"):
+        await worker.wait_for(chat, action, timeout=0)
+    assert not worker.context.waiter
+
+    worker.app.request_callback_answer = AsyncMock(side_effect=TimeoutError)
+    with pytest.raises(WorkerError, match="按钮回调失败"):
+        await worker.request_callback_answer(worker.app, 1, 2, "callback")

@@ -70,7 +70,7 @@
             <div>
               <p class="eyebrow eyebrow-light">IN-PROCESS AUTOMATION</p>
               <h2>任务都在这里，<br>服务状态一眼可见。</h2>
-              <p>控制一次性与持久任务，查看配置、记录与运行日志。</p>
+              <p>控制一次性与持久任务，查看配置、记录与任务日志。</p>
             </div>
             <div class="hero-meta">
               <span>SERVER VERSION</span>
@@ -132,7 +132,7 @@
               </button>
               <button class="quick-action" type="button" data-go-page="activity">
                 <span class="quick-icon">03</span>
-                <span><strong>查看日志</strong><small>读取最新运行输出</small></span>
+                <span><strong>查看日志</strong><small>查看任务状态变化</small></span>
                 <span aria-hidden="true">→</span>
               </button>
             </article>
@@ -218,7 +218,7 @@
           <div class="activity-tabs segmented" id="activity-tabs">
             <button class="is-active" type="button" data-activity="records">签到记录</button>
             <button type="button" data-activity="users">用户缓存</button>
-            <button type="button" data-activity="logs">运行日志</button>
+            <button type="button" data-activity="logs">任务日志</button>
           </div>
 
           <article class="panel activity-panel is-active" id="activity-records">
@@ -239,13 +239,14 @@
 
           <article class="panel activity-panel" id="activity-logs">
             <div class="panel-header log-header">
-              <div><p class="eyebrow">LOG TAIL</p><h2>运行日志</h2></div>
+              <div><p class="eyebrow">TASK EVENTS</p><h2>任务日志</h2></div>
               <div class="log-controls">
-                <label class="select-label" for="log-name">日志文件</label>
+                <label class="select-label" for="log-name">事件来源</label>
                 <select id="log-name"></select>
                 <label class="checkbox"><input id="log-auto-refresh" type="checkbox"> 自动刷新</label>
               </div>
             </div>
+            <p class="log-hint">仅显示本次服务启动后的任务状态变化。完整诊断日志请在服务器本机查看。</p>
             <pre class="log-view" id="log-view">暂无日志</pre>
           </article>
         </section>

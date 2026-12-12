@@ -110,7 +110,8 @@ async def test_runner_exception_is_isolated():
     await task.asyncio_task
 
     assert task.status == "failed"
-    assert task.error == "ValueError: broken"
+    assert "ValueError" in task.error
+    assert "broken" not in task.error
 
 
 @pytest.mark.asyncio
@@ -333,3 +334,20 @@ async def test_worker_runtime_runs_scheduled_message_action(tmp_path, monkeypatc
     assert result == [{"at": "later"}]
     assert observed["args"] == ("@room", "hello", "0 0 * * *", 20, 10)
     assert observed["kwargs"] == {"message_thread_id": 42}
+
+
+@pytest.mark.asyncio
+async def test_stopped_before_start_does_not_report_running():
+    async def runner(*_args):
+        pytest.fail("任务已停止，不应启动")
+
+    manager = TaskManager(runner)
+    task = await manager.start(TaskSpec("signer", "one_shot", "daily", "acct"))
+    await manager.stop(task.id)
+    assert task.status == "stopped"
+    assert [line.split()[-1] for line in manager.task_log.tail(10)] == [
+        "starting",
+        "stopping",
+        "stopped",
+    ]
+    assert not await manager.has_active_config("signer", "daily")

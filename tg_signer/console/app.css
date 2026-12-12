@@ -606,6 +606,7 @@ a:focus-visible {
   background: #e5f0e8;
 }
 
+.status-partial,
 .status-stopping {
   color: var(--amber);
   background: #f7eddc;
@@ -763,6 +764,21 @@ tbody tr:last-child td {
   background: transparent;
   border: 1px solid #e7c5bf;
   border-radius: 6px;
+}
+
+.task-result,
+.failed-chats {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.failed-chats {
+  max-width: 260px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--red);
 }
 
 .error-detail {
@@ -1101,6 +1117,13 @@ tbody tr:last-child td {
   align-items: center;
   font-size: 10px;
   color: var(--ink-soft);
+}
+
+.log-hint {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .log-view {

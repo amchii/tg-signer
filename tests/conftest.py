@@ -59,7 +59,9 @@ def signer_factory(tmp_path):
 
 
 @pytest.fixture
-def telegram_server(monkeypatch):
+def telegram_server(monkeypatch, tmp_path):
+    # 各 Python 测试进程使用相同的模拟会话字符串，锁只在用例内共享。
+    monkeypatch.setenv("TG_SIGNER_LOCK_DIR", str(tmp_path / "locks"))
     server = TelegramServer()
 
     async def start(session):

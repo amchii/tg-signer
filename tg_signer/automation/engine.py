@@ -175,7 +175,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         folder: Optional[str] = None,
     ):
         with self.session_lease():
-            if self.user is None:
+            if self.user is None or folder is not None:
                 await self.login(num_of_dialogs, print_chat=True, folder=folder)
 
             cfg = self.load_config(self.cfg_cls)
@@ -191,7 +191,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
             message_handler = MessageHandler(self.on_message, filters.all)
             edited_handler = EditedMessageHandler(self.on_edited_message, filters.all)
-            async with self.app:
+            async with self.client_session():
                 async with self.registered_handlers(
                     message_handler,
                     edited_handler,

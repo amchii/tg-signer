@@ -4,6 +4,7 @@ const STATUS_LABELS = {
   running: "运行中",
   stopping: "停止中",
   completed: "已完成",
+  partial: "部分成功",
   stopped: "已停止",
   failed: "失败",
 };
@@ -181,7 +182,9 @@ async function connect(token) {
   await refreshPage();
 }
 
-function statusBadge(status) {
+function statusBadge(task) {
+  const status = task.status === "completed" && task.result?.outcome === "partial"
+    ? "partial" : task.status;
   return element(
     "span",
     { className: `status-badge status-${status}` },
@@ -200,6 +203,11 @@ function taskIdentity(task) {
     element("span", { className: "task-name" }, task.task_name),
     element("span", { className: "task-subtitle" }, task.id.slice(0, 10)),
   );
+  const result = task.result;
+  if (Array.isArray(result?.failed_chats)) {
+    text.append(element("span", { className: "task-result" },
+      `签到成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`));
+  }
   return element("span", { className: "task-identity" }, kindMark(task.kind), text);
 }
 
@@ -230,7 +238,7 @@ function renderRecentTasks() {
       "div",
       { className: "task-row" },
       taskIdentity(task),
-      statusBadge(task.status),
+      statusBadge(task),
     ),
   );
   replaceChildren(container, [element("div", { className: "task-list" }, rows)]);
@@ -253,6 +261,10 @@ function renderTaskTable() {
   const tasks = filteredTasks();
   const rows = tasks.map((task) => {
     const nameCell = element("td", {}, taskIdentity(task));
+    if (task.result?.failed_chats?.length) {
+      nameCell.append(element("span", { className: "failed-chats" },
+        `失败聊天 ${task.result.failed_chats.join("、")}`));
+    }
     if (task.error) {
       nameCell.append(element("span", { className: "error-detail", title: task.error }, task.error));
     }
@@ -276,7 +288,7 @@ function renderTaskTable() {
       nameCell,
       element("td", {}, `${task.kind} / ${task.mode === "one_shot" ? "一次性" : "持久"}`),
       element("td", {}, task.account),
-      element("td", {}, statusBadge(task.status)),
+      element("td", {}, statusBadge(task)),
       element("td", {}, formatTime(task.started_at)),
       actionCell,
     );
@@ -550,7 +562,7 @@ function renderUsers() {
 function renderLogOptions() {
   const select = $("#log-name");
   const options = state.logs.map((name) => element("option", { value: name }, name));
-  if (!options.length) options.push(element("option", { value: "" }, "暂无日志文件"));
+  if (!options.length) options.push(element("option", { value: "" }, "暂无任务日志"));
   replaceChildren(select, options);
   if (state.selectedLog && state.logs.includes(state.selectedLog)) {
     select.value = state.selectedLog;
@@ -568,7 +580,7 @@ async function loadSelectedLog(silent = false) {
   }
   try {
     const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=500`);
-    $("#log-view").textContent = log.lines.length ? log.lines.join("\n") : "日志文件为空";
+    $("#log-view").textContent = log.lines.length ? log.lines.join("\n") : "暂无任务状态变化";
     if (!silent) setUpdated();
   } catch (error) {
     if (!silent) toast(errorMessage(error), true);

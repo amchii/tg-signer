@@ -14,7 +14,7 @@ from tg_signer.api_client import (
     load_client_token,
 )
 
-from .signer import tg_signer
+from .signer import from_folder_option, tg_signer
 
 
 def run_api_server(
@@ -142,6 +142,13 @@ def _print_task(task: dict[str, Any]) -> None:
         f"{task['id']} | {task['status']} | {task['kind']}/{task['task_name']} "
         f"| account={task['account']}{finished}"
     )
+    result = task.get("result")
+    if isinstance(result, dict) and "failed_chats" in result:
+        click.echo(
+            f"  签到成功 {result['succeeded']}/{result['total']}，失败 {result['failed']}"
+        )
+        if result["failed_chats"]:
+            click.echo("  失败聊天 " + "、".join(map(str, result["failed_chats"])))
     if task.get("error"):
         click.echo(f"  error: {task['error']}")
 
@@ -163,8 +170,16 @@ def tasks(obj, as_json: bool):
 @click.argument("task_name")
 @click.option("--account", default=None)
 @click.option("--num-of-dialogs", "-n", default=20, show_default=True, type=int)
+@from_folder_option
 @click.pass_obj
-def start(obj, kind: str, task_name: str, account: str | None, num_of_dialogs: int):
+def start(
+    obj,
+    kind: str,
+    task_name: str,
+    account: str | None,
+    num_of_dialogs: int,
+    folder: str | None,
+):
     body = {
         "kind": kind,
         "task_name": task_name,
@@ -172,6 +187,8 @@ def start(obj, kind: str, task_name: str, account: str | None, num_of_dialogs: i
     }
     if account:
         body["account"] = account
+    if folder is not None:
+        body["folder"] = folder
     task = _run(_client(obj).request("POST", "/api/v1/tasks", json_body=body))
     _print_task(task)
 
@@ -189,6 +206,7 @@ def stop(obj, task_id: str):
 @click.option("--account", default=None)
 @click.option("--num-of-dialogs", "-n", default=50, show_default=True, type=int)
 @click.option("--wait/--no-wait", "wait", default=True, show_default=True)
+@from_folder_option
 @click.pass_obj
 def run_once(
     obj,
@@ -196,10 +214,13 @@ def run_once(
     account: str | None,
     num_of_dialogs: int,
     wait: bool,
+    folder: str | None,
 ):
     body = {"task_name": task_name, "num_of_dialogs": num_of_dialogs}
     if account:
         body["account"] = account
+    if folder is not None:
+        body["folder"] = folder
     client = _client(obj)
     task = _run(client.request("POST", "/api/v1/actions/run-once", json_body=body))
     _print_task(task)

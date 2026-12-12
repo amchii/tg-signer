@@ -3,6 +3,7 @@ import os
 import tempfile
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional
 
@@ -268,6 +269,24 @@ def load_sign_records(workdir: Path | str) -> list[SignRecord]:
             )
         )
     return records
+
+
+class TaskLog:
+    """每个服务实例独立的任务事件，避免向 API 转发诊断日志或任意日志文本。"""
+
+    name = "tasks.log"
+
+    def __init__(self):
+        self._lines: deque[str] = deque(maxlen=MAX_LOG_TAIL)
+
+    def record(self, task_id: str, kind: str, mode: str, status: str) -> None:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._lines.append(f"{now} {task_id} {kind}/{mode} {status}")
+
+    def tail(self, limit: int) -> list[str]:
+        if not 1 <= limit <= MAX_LOG_TAIL:
+            raise ValueError(f"tail 必须在 1..{MAX_LOG_TAIL} 之间")
+        return list(self._lines)[-limit:]
 
 
 def tail_file(path: Path, limit: int = 200) -> list[str]:

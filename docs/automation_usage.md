@@ -44,9 +44,15 @@ tg-signer automation run my_auto
 ```sh
 tg-signer list-folders
 tg-signer automation run --from-folder Sign my_auto
+# 通过已启动的 API Server 运行同一任务
+tg-signer server start automation my_auto --from-folder Sign
 ```
 
 Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对话，指定后不会使用 `--num-of-dialogs`；不支持联系人、机器人、群组或频道等动态规则 Folder。
+
+服务端每次启动任务都会查询显式指定的 Folder，同账号的其他任务不会跳过这一步。
+服务端的任务事件可在控制台的“任务日志”中查看。授权失效时，请重新登录后再启动任务。
+请提前登录并创建任务配置。使用 `ai_reply` 时还需配置 OpenAI，服务端不会提示输入凭据。
 
 ## 3. 先理解配置结构（心智模型）
 一个规则长这样：

@@ -6,7 +6,13 @@ import click
 from click import Context, HelpFormatter
 
 from tg_signer.config import parse_chat_id_or_username
-from tg_signer.core import ChatFolderError, UserSigner, get_event_loop, get_proxy
+from tg_signer.core import (
+    SignResult,
+    UserSigner,
+    WorkerError,
+    get_event_loop,
+    get_proxy,
+)
 from tg_signer.locks import LockUnavailableError, ensure_server_not_running
 from tg_signer.sign_record_store import SignRecordStore
 
@@ -45,7 +51,7 @@ class AliasedGroup(click.Group):
     def invoke(self, ctx: Context):
         try:
             return super().invoke(ctx)
-        except LockUnavailableError as exc:
+        except (LockUnavailableError, WorkerError) as exc:
             raise click.ClickException(str(exc)) from exc
 
 
@@ -75,10 +81,7 @@ def from_folder_option(command):
 
 
 def run_worker(worker, coroutine):
-    try:
-        worker.app_run(coroutine)
-    except ChatFolderError as exc:
-        raise click.ClickException(str(exc)) from exc
+    return worker.app_run(coroutine)
 
 
 def run_signers(tasks, num_of_dialogs, folder):
@@ -92,10 +95,7 @@ def run_signers(tasks, num_of_dialogs, folder):
             *(signer.run(num_of_dialogs, folder=folder) for signer in signers)
         )
 
-    try:
-        loop.run_until_complete(run_tasks())
-    except ChatFolderError as exc:
-        raise click.ClickException(str(exc)) from exc
+    loop.run_until_complete(run_tasks())
 
 
 @click.group(name="tg-signer", help="使用<子命令> --help查看使用说明", cls=AliasedGroup)
@@ -329,7 +329,9 @@ def run(obj, task_names, num_of_dialogs, folder):
 @click.pass_obj
 def run_once(obj, task_name, num_of_dialogs, folder):
     signer = get_signer(task_name, obj)
-    run_worker(signer, signer.run_once(num_of_dialogs, folder=folder))
+    result = run_worker(signer, signer.run_once(num_of_dialogs, folder=folder))
+    if isinstance(result, SignResult) and result.error:
+        raise click.ClickException(result.error)
 
 
 @tg_signer.command(help='发送一次文本消息, 请确保当前会话已经"见过"该`chat_id`')

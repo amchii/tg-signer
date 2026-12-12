@@ -192,9 +192,9 @@ tg_signer/
 tg-signer server tasks
 tg-signer server start signer my_sign
 tg-signer server start monitor my_monitor
-tg-signer server start automation my_automation
+tg-signer server start automation my_automation --from-folder Sign
 tg-signer server stop <task_id>
-tg-signer server run-once my_sign
+tg-signer server run-once my_sign --from-folder 7
 ```
 
 全局或命令组参数：
@@ -298,6 +298,20 @@ class TaskManager:
 客户端断开连接不能取消已经提交到 `TaskManager` 的任务。同步操作由 Server 设置
 明确的执行超时，超时返回统一错误；任务型操作通过状态接口报告成功或失败。
 
+签到结果按配置中的聊天项统计。只有执行了至少一个动作且全部动作完成才计为成功。
+等待消息超时、按钮回调失败和空动作列表都计入失败。这里统计动作执行情况，无法代替机器人业务确认。
+
+| `result.outcome` | 任务状态 | 当天签到记录 |
+| --- | --- | --- |
+| `success` | `completed` | 写入 |
+| `partial` | `completed`，控制台显示部分成功 | 写入，避免重复发送 |
+| `failed` | `failed` | 保留原值，不新增 |
+| `empty` | `failed` | 保留原值，不新增 |
+
+`result` 同时包含 `total`、`succeeded`、`failed` 和 `failed_chats`（聊天 ID 或用户名列表）。
+启动失败时没有执行统计，`result` 为 `null`。服务端保留完整异常日志，任务接口只返回
+明确可公开的提示或异常类型。持续签到遇到单轮失败后继续按原计划调度。
+
 第一阶段不建立独立的通用 Job Queue。
 
 ### 6.3 持续任务
@@ -319,6 +333,12 @@ class TaskManager:
 ## 7. Worker 生命周期改造
 
 现有共享 Telegram Client、引用计数、统一限流和 FloodWait 重试继续保留。
+服务端的托管任务和同步操作均使用非交互模式。缺少会话、任务配置或必需的 AI 配置时
+直接返回失败提示。独立 CLI 保留交互式配置和登录流程。交互权限保存在当前协程的
+`ContextVar` 中，复用同一 Client 的其他任务不会继承首次创建者的权限。
+授权失效时清除登录缓存并提示重新登录，只有临时连接错误进入签到退避重试。
+使用 `--in-memory` 且未传入会话字符串时，在查询客户端缓存前读取本地会话文件，
+补登录后重新提交任务即可使用新会话。
 
 为了支持 API 停止持续任务，需要做以下改造：
 
@@ -382,7 +402,7 @@ GET /api/v1/users
 GET /api/v1/users/{user_id}/chats
 GET /api/v1/sign-records
 GET /api/v1/logs
-GET /api/v1/logs/{log_name}?tail=200
+GET /api/v1/logs/tasks.log?tail=200
 ```
 
 签到记录优先读取 SQLite，并继续兼容未迁移的 `sign_record.json`。
@@ -413,8 +433,9 @@ POST   /api/v1/tasks/{task_id}/stop
 ```
 
 `folder` 为可选字段，语义等价于 CLI 的 `--from-folder`，可填 Folder 名称或 ID。
-指定后从该 Folder 手动添加或置顶的对话发现目标，`num_of_dialogs` 不再生效；包含
-动态规则的 Folder 会在任务运行时报 `ChatFolderError`，任务状态变为 `failed`。
+每次显式指定时都重新查询 Folder，不受登录缓存影响。此时只加载手动添加或置顶的对话，
+`num_of_dialogs` 不再生效。包含动态规则的 Folder 会在任务运行时报 `ChatFolderError`，
+任务状态变为 `failed`。
 `run-once` 请求同样支持 `folder`，任务的创建响应与查询接口会回显该字段。
 
 ### 8.5 一次性操作
@@ -431,7 +452,7 @@ GET  /api/v1/actions/scheduled-messages
 
 不提供“执行任意 CLI 命令”或“执行任意 Python 函数”的通用接口。
 
-`run-once` 和被转为任务执行的批量操作返回 `202`，响应中的 `task_id` 通过
+`run-once` 和被转为任务执行的批量操作返回 `202`，响应中的 `id` 作为 `task_id` 通过
 `GET /api/v1/tasks/{task_id}` 查询；其余接口同步返回业务结果。
 
 ## 9. 配置与数据访问
@@ -454,9 +475,10 @@ tg-signer --workdir .signer serve
 
 日志接口要求：
 
-- 客户端只能提交日志列表中的 `log_name`。
-- 不接受任意绝对路径或相对路径。
-- 限制 `tail` 的最大值。
+- 服务实例通过 `TaskLog` 在内存中保存最近 2,000 条状态变化，重启时清空。
+- 日志列表只返回 `tasks.log`。每条事件只包含 UTC 时间、任务 ID、类型、模式和状态。
+- `tail` 取值范围为 1 到 2,000，默认 200。其他日志名返回 404。
+- 原始诊断日志只供本机排查，API 不枚举或读取磁盘文件，即使存在同名文件。
 
 ## 10. 进程冲突处理
 
@@ -522,7 +544,8 @@ api = [
 ]
 ```
 
-HTTP 客户端统一使用基础依赖 `httpx2`，不再新增或继续使用 `httpx`。
+项目直接发出的 HTTP 请求统一使用基础依赖 `httpx2`。OpenAI SDK 自行选择内部传输层，
+离线测试通过本机 HTTP 响应验证 SDK，项目代码及测试均无需直接导入 `httpx`。
 
 HTTPX2 迁移必须作为一个原子步骤同步完成：
 

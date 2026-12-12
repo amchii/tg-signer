@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from uuid import uuid4
 
+from .core import SignResult, WorkerError
+from .locks import LockUnavailableError
+from .services import TaskLog
+
 TaskKind = Literal["signer", "monitor", "automation"]
 TaskMode = Literal["one_shot", "persistent"]
 TaskStatus = Literal[
@@ -105,6 +109,10 @@ class TaskManager:
         self._active_keys: dict[tuple[TaskKind, str, str], str] = {}
         self._lock = asyncio.Lock()
         self._shutting_down = False
+        self.task_log = TaskLog()
+
+    def _record_status(self, task: ManagedTask) -> None:
+        self.task_log.record(task.id, task.spec.kind, task.spec.mode, task.status)
 
     async def start(self, spec: TaskSpec) -> ManagedTask:
         async with self._lock:
@@ -126,6 +134,7 @@ class TaskManager:
                 started_at=datetime.now(timezone.utc),
             )
             self._tasks[managed.id] = managed
+            self._record_status(managed)
             self._active_keys[spec.active_key] = managed.id
             managed.asyncio_task = asyncio.create_task(
                 self._run(managed),
@@ -134,14 +143,25 @@ class TaskManager:
             return managed
 
     async def _run(self, managed: ManagedTask) -> None:
-        managed.status = "running"
         try:
+            if managed.stop_event.is_set():
+                managed.status = "stopped"
+                return
+            managed.status = "running"
+            self._record_status(managed)
             managed.result = await self._runner(managed.spec, managed.stop_event)
         except asyncio.CancelledError:
             managed.status = "stopped"
         except BaseException as exc:  # noqa: BLE001
             managed.status = "failed"
-            managed.error = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, WorkerError):
+                managed.error = str(exc)
+            elif isinstance(exc, LockUnavailableError):
+                managed.error = "Telegram 会话正被其他进程使用"
+            else:
+                managed.error = (
+                    f"任务执行失败（{type(exc).__name__}），请查看服务端日志"
+                )
             logger.exception(
                 "托管任务异常: task_id=%s kind=%s account=%s task_name=%s",
                 managed.id,
@@ -151,8 +171,15 @@ class TaskManager:
             )
         else:
             managed.status = "stopped" if managed.stop_event.is_set() else "completed"
+            if isinstance(managed.result, SignResult):
+                result = managed.result
+                managed.result = result.to_dict()
+                if result.error and managed.status == "completed":
+                    managed.status = "failed"
+                    managed.error = result.error
         finally:
             managed.finished_at = datetime.now(timezone.utc)
+            self._record_status(managed)
             async with self._lock:
                 self._active_keys.pop(managed.spec.active_key, None)
 
@@ -163,8 +190,10 @@ class TaskManager:
                 raise TaskNotFoundError(task_id)
             if not managed.active:
                 return managed
-            managed.status = "stopping"
-            managed.stop_event.set()
+            if not managed.stop_event.is_set():
+                managed.status = "stopping"
+                self._record_status(managed)
+                managed.stop_event.set()
             asyncio_task = managed.asyncio_task
 
         if asyncio_task is None:
@@ -261,6 +290,7 @@ class WorkerRuntime:
             "session_string": self.session_string,
             "in_memory": self.in_memory,
             "loop": asyncio.get_running_loop(),
+            "interactive": False,
         }
         if spec.kind == "signer":
             from tg_signer.core import UserSigner

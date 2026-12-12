@@ -8,6 +8,8 @@ import random
 import time
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as dt_time
 from itertools import count
@@ -35,7 +37,6 @@ from pyrogram.enums import ChatMembersFilter, ChatType
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
 from pyrogram.methods.utilities.idle import idle
 from pyrogram.session import Session
-from pyrogram.storage import SQLiteStorage
 from pyrogram.types import (
     Chat,
     Folder,
@@ -93,8 +94,52 @@ CHAT_TYPE_LABELS = {
 }
 
 
-class ChatFolderError(RuntimeError):
+class WorkerError(RuntimeError):
+    """可以直接向调用方展示的操作提示，不包含内部异常或凭据。"""
+
+
+class LoginRequired(WorkerError):
+    def __init__(self):
+        super().__init__(
+            "Telegram 会话未登录或已失效，请先用 tg-signer login 登录对应账号"
+        )
+
+
+class ChatFolderError(WorkerError):
     """Raised when an explicit Telegram chat folder cannot be used."""
+
+
+@dataclass
+class SignResult:
+    total: int
+    failed_chats: list[ChatId]
+
+    @property
+    def succeeded(self) -> int:
+        return self.total - len(self.failed_chats)
+
+    @property
+    def outcome(self) -> str:
+        if not self.total:
+            return "empty"
+        if not self.succeeded:
+            return "failed"
+        return "partial" if self.failed_chats else "success"
+
+    @property
+    def error(self) -> str | None:
+        if self.succeeded:
+            return None
+        return "所有聊天签到失败" if self.total else "未配置签到聊天"
+
+    def to_dict(self) -> dict:
+        return {
+            "outcome": self.outcome,
+            "total": self.total,
+            "succeeded": self.succeeded,
+            "failed": len(self.failed_chats),
+            "failed_chats": self.failed_chats,
+        }
 
 
 def readable_message(message: Message):
@@ -237,6 +282,11 @@ RouteKey = tuple[ChatId, Optional[int]]
 get_timezone = _get_timezone
 
 
+# Kurigram 的 start() 内部调用 authorize()。交互权限属于当前调用者，
+# 同一会话的 CLI 与托管任务可复用 Client，但不能共享交互权限。
+_INTERACTIVE_LOGIN = ContextVar("interactive_login", default=True)
+
+
 class Client(SafeGetForumTopics, BaseClient):
     def __init__(self, name: str, *args, **kwargs):
         key = kwargs.pop("key", None)
@@ -245,14 +295,11 @@ class Client(SafeGetForumTopics, BaseClient):
         self._session_lease: SessionLease | None = None
         self._handler_group_counter = count(1)
         self._handler_cleanup_tasks: set[asyncio.Task] = set()
-        if self.in_memory and not self.session_string:
-            self.load_session_string()
-            self.storage = SQLiteStorage(
-                name=self.name,
-                workdir=self.workdir,
-                session_string=self.session_string,
-                in_memory=True,
-            )
+
+    async def authorize(self):
+        if not _INTERACTIVE_LOGIN.get():
+            raise LoginRequired()
+        return await super().authorize()
 
     async def __aenter__(self):
         lock = _CLIENT_ASYNC_LOCKS.get(self.key)
@@ -261,6 +308,9 @@ class Client(SafeGetForumTopics, BaseClient):
             _CLIENT_ASYNC_LOCKS[self.key] = lock
         async with lock:
             if _CLIENT_REFS[self.key] == 0:
+                if not _INTERACTIVE_LOGIN.get() and not self.session_string:
+                    if self.in_memory or not self.storage.database.is_file():
+                        raise LoginRequired()
                 lease = acquire_session_lease(
                     self.workdir,
                     self.name,
@@ -269,7 +319,9 @@ class Client(SafeGetForumTopics, BaseClient):
                 try:
                     await self.start()
                 except ConnectionError:
-                    pass
+                    if not _INTERACTIVE_LOGIN.get() and not self.is_connected:
+                        lease.release()
+                        raise
                 except BaseException:
                     lease.release()
                     raise
@@ -347,16 +399,14 @@ class Client(SafeGetForumTopics, BaseClient):
         return self.workdir / (self.name + ".session_string")
 
     async def save_session_string(self):
-        with open(self.session_string_file, "w") as fp:
-            fp.write(await self.export_session_string())
-
-    def load_session_string(self):
-        logger.info("Loading session_string from local file.")
-        if self.session_string_file.is_file():
-            with open(self.session_string_file, "r") as fp:
-                self.session_string = fp.read()
-                logger.info("The session_string has been loaded.")
-        return self.session_string
+        session = await self.export_session_string()
+        self.session_string_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(
+            self.session_string_file,
+            "w",
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        ) as fp:
+            fp.write(session)
 
     async def log_out(self):
         result = await super().log_out()
@@ -395,6 +445,11 @@ def get_client(
 ) -> Client:
     proxy = proxy or get_proxy()
     api_id, api_hash = get_api_config()
+    # 在查询缓存前读取本地会话，补登录或更新后按新的会话身份复用客户端和租约。
+    if in_memory and not session_string:
+        session_file = pathlib.Path(workdir) / (name + ".session_string")
+        if session_file.is_file():
+            session_string = session_file.read_text(encoding="utf-8").strip() or None
     key = session_resource_key(workdir, name, session_string)
     if key in _CLIENT_INSTANCES:
         return _CLIENT_INSTANCES[key]
@@ -476,7 +531,9 @@ class BaseUserWorker(Generic[ConfigT]):
         in_memory: bool = False,
         *,
         loop: Optional[asyncio.AbstractEventLoop] = None,
+        interactive: bool = True,
     ):
+        self.interactive = interactive
         self.task_name = task_name or "my_task"
         self._session_dir = pathlib.Path(session_dir)
         self._account = account
@@ -496,6 +553,19 @@ class BaseUserWorker(Generic[ConfigT]):
         self._handler_group: int | None = None
         self._handler_registrations = {}
         self.context = self.ensure_ctx()
+
+    @asynccontextmanager
+    async def client_session(self):
+        token = _INTERACTIVE_LOGIN.set(self.interactive)
+        try:
+            async with self.app:
+                yield self.app
+        except errors.Unauthorized as exc:
+            _LOGIN_USERS.pop(self.app.key, None)
+            self.user = None
+            raise LoginRequired() from exc
+        finally:
+            _INTERACTIVE_LOGIN.reset(token)
 
     def session_lease(self) -> SessionLease:
         return acquire_session_lease(
@@ -592,7 +662,7 @@ class BaseUserWorker(Generic[ConfigT]):
         return {}
 
     def app_run(self, coroutine):
-        self.loop.run_until_complete(coroutine)
+        return self.loop.run_until_complete(coroutine)
 
     @property
     def workdir(self) -> pathlib.Path:
@@ -693,6 +763,8 @@ class BaseUserWorker(Generic[ConfigT]):
             json.dump(config.to_jsonable(), fp, ensure_ascii=False)
 
     def reconfig(self):
+        if not self.interactive:
+            raise WorkerError("任务配置不存在，请先创建配置")
         config = self.ask_for_config()
         self.write_config(config)
         return config
@@ -722,7 +794,7 @@ class BaseUserWorker(Generic[ConfigT]):
 
     async def list_folders(self):
         self.log("开始获取对话 Folder...")
-        async with self.app:
+        async with self.client_session():
             folders = await self._call_telegram_api(
                 "messages.GetDialogFilters", self.app.get_folders
             )
@@ -768,85 +840,97 @@ class BaseUserWorker(Generic[ConfigT]):
 
         async with lock:
             me = _LOGIN_USERS.get(key)
-            if me is None:
-                async with app:
-                    me = await self._call_telegram_api("users.GetFullUser", app.get_me)
-
-                    async def load_latest_chats():
-                        selected_folder = None
-                        if folder is None:
-                            chats = []
-                            async for dialog in app.get_dialogs(limit=num_of_dialogs):
-                                chats.append(dialog.chat)
-                        else:
-                            folders = await app.get_folders()
-                            selected_folder = _select_chat_folder(folders, folder)
-                            chats = _explicit_folder_chats(selected_folder)
-
-                        latest_chats = [
-                            {
-                                "id": chat.id,
-                                "title": chat.title,
-                                "type": chat.type,
-                                "username": chat.username,
-                                "first_name": chat.first_name,
-                                "last_name": chat.last_name,
-                            }
-                            for chat in chats
-                        ]
-                        return chats, latest_chats, selected_folder
-
-                    (
-                        chats,
-                        latest_chats,
-                        selected_folder,
-                    ) = await self._call_telegram_api(
-                        "messages.GetDialogFilters"
-                        if folder is not None
-                        else "messages.GetDialogs",
-                        load_latest_chats,
-                    )
-
-                    if print_chat:
-                        if selected_folder is not None:
-                            print_to_user(
-                                f"Folder: id: {selected_folder.id}, "
-                                f"name: {selected_folder.name}"
-                            )
-                        for chat in chats:
-                            print_to_user(readable_chat(chat))
-                            if chat_has_forum_topics(chat):
-                                try:
-                                    topics = await asyncio.wait_for(
-                                        self.get_forum_topics(chat.id, limit=20),
-                                        timeout=5,
-                                    )
-                                    for topic in topics:
-                                        print_to_user(f"  {readable_topic(topic)}")
-                                except (asyncio.TimeoutError, errors.RPCError):
-                                    # 部分聊天不支持论坛主题，当前账户也可能没有读取权限；
-                                    # 忽略此类错误以保证登录初始化继续执行。
-                                    pass
-
-                    with open(
-                        self.get_user_dir(me).joinpath("latest_chats.json"),
-                        "w",
-                        encoding="utf-8",
-                    ) as fp:
-                        json.dump(
-                            latest_chats,
-                            fp,
-                            indent=4,
-                            default=Object.default,
-                            ensure_ascii=False,
+            first_login = me is None
+            if first_login or folder is not None:
+                async with self.client_session():
+                    if me is None:
+                        me = await self._call_telegram_api(
+                            "users.GetFullUser", app.get_me
                         )
-                    await self._call_telegram_api(
-                        "auth.ExportAuthorization", self.app.save_session_string
-                    )
-                _LOGIN_USERS[key] = me
+                    await self._discover_chats(me, num_of_dialogs, print_chat, folder)
+                    if first_login:
+                        await self._call_telegram_api(
+                            "auth.ExportAuthorization", app.save_session_string
+                        )
+                        _LOGIN_USERS[key] = me
             else:
                 self.log("检测到同账号已完成登录初始化，复用已有会话信息")
             self.set_me(me)
+
+    async def _discover_chats(
+        self, me: User, num_of_dialogs: int, print_chat: bool, folder: str | None
+    ):
+        app = self.app
+
+        async def load_latest_chats():
+            selected_folder = None
+            if folder is None:
+                chats = []
+                async for dialog in app.get_dialogs(limit=num_of_dialogs):
+                    chats.append(dialog.chat)
+            else:
+                folders = await app.get_folders()
+                selected_folder = _select_chat_folder(folders, folder)
+                chats = _explicit_folder_chats(selected_folder)
+
+            latest_chats = [
+                {
+                    "id": chat.id,
+                    "title": chat.title,
+                    "type": chat.type,
+                    "username": chat.username,
+                    "first_name": chat.first_name,
+                    "last_name": chat.last_name,
+                }
+                for chat in chats
+            ]
+            return chats, latest_chats, selected_folder
+
+        (
+            chats,
+            latest_chats,
+            selected_folder,
+        ) = await self._call_telegram_api(
+            "messages.GetDialogFilters"
+            if folder is not None
+            else "messages.GetDialogs",
+            load_latest_chats,
+        )
+
+        if print_chat:
+            if selected_folder is not None:
+                print_to_user(
+                    f"Folder: id: {selected_folder.id}, name: {selected_folder.name}"
+                )
+            for chat in chats:
+                print_to_user(readable_chat(chat))
+                if chat_has_forum_topics(chat):
+                    try:
+                        topics = await asyncio.wait_for(
+                            self.get_forum_topics(chat.id, limit=20),
+                            timeout=5,
+                        )
+                        for topic in topics:
+                            print_to_user(f"  {readable_topic(topic)}")
+                    except errors.Unauthorized:
+                        raise
+                    except (asyncio.TimeoutError, errors.RPCError):
+                        # 部分聊天不支持论坛主题，当前账户也可能没有读取权限；
+                        # 忽略此类错误以保证登录初始化继续执行。
+                        pass
+
+        with open(
+            self.get_user_dir(me).joinpath("latest_chats.json"),
+            "w",
+            encoding="utf-8",
+        ) as fp:
+            json.dump(
+                latest_chats,
+                fp,
+                indent=4,
+                default=Object.default,
+                ensure_ascii=False,
+            )
 
     async def logout(self):
         self.log("开始登出...")
@@ -952,7 +1036,7 @@ class BaseUserWorker(Generic[ConfigT]):
         self, chat_id: Union[int, str], query: str = "", admin=False, limit=10
     ):
         users = []
-        async with self.app:
+        async with self.client_session():
             async for member in self.search_members(chat_id, query, admin, limit):
                 user = User(
                     id=member.user.id,
@@ -978,9 +1062,11 @@ class BaseUserWorker(Generic[ConfigT]):
     async def list_topics(self, chat_id: Union[int, str], limit: int = 20):
         if self.user is None:
             await self.login(print_chat=False)
-        async with self.app:
+        async with self.client_session():
             try:
                 topics = await self.get_forum_topics(chat_id, limit=limit)
+            except errors.Unauthorized:
+                raise
             except errors.RPCError as e:
                 print_to_user(f"获取话题失败: {e}")
                 return []
@@ -1006,7 +1092,9 @@ class BaseUserWorker(Generic[ConfigT]):
     def ensure_ai_cfg(self):
         cfg_manager = OpenAIConfigManager(self.workdir)
         cfg = cfg_manager.load_config()
-        if not cfg:
+        if not cfg or not cfg.get("api_key"):
+            if not self.interactive:
+                raise WorkerError(OPENAI_USE_PROMPT)
             cfg = cfg_manager.ask_for_config()
         return cfg
 
@@ -1302,6 +1390,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         self,
         chat: SignChatV3,
     ):
+        if not chat.actions:
+            raise ValueError("未配置签到动作")
         self.log(f"开始执行: \n{chat}")
         for action in chat.actions:
             self.log(f"等待处理动作: {action}")
@@ -1342,8 +1432,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
     ):
-        async with self.app:
-            await self.normal_run(
+        async with self.client_session():
+            return await self.normal_run(
                 num_of_dialogs,
                 only_once=only_once,
                 force_rerun=force_rerun,
@@ -1359,7 +1449,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
     ):
-        if self.user is None:
+        if self.user is None or folder is not None:
             await self.login(num_of_dialogs, print_chat=True, folder=folder)
 
         config = self.load_config(self.cfg_cls)
@@ -1369,17 +1459,19 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         sign_record = self.load_sign_record()
         chat_ids = [c.chat_id for c in config.chats]
 
-        async def sign_once():
+        async def sign_once() -> SignResult:
+            result = SignResult(total=len(config.chats), failed_chats=[])
             for chat in config.chats:
                 route_key = None
                 try:
                     route_key = await self.resolve_chat_route_key(chat)
                     self.context.sign_chats[route_key].append(chat)
                     await self.sign_a_chat(chat)
-                except (ConnectionError, TimeoutError):
-                    # Telegram 连接异常交给账号级循环退避重试。
+                except (ConnectionError, TimeoutError, errors.Unauthorized):
+                    # 连接异常由账号级循环重试，授权失效由 client_session 终止。
                     raise
                 except Exception as exc:
+                    result.failed_chats.append(chat.chat_id)
                     detail = (
                         str(exc)
                         if isinstance(exc, AIRequestError)
@@ -1394,7 +1486,12 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     if route_key is not None:
                         self.context.chat_messages[route_key].clear()
                 await asyncio.sleep(config.sign_interval)
-            self.persist_sign_record(sign_record, str(now.date()), now.isoformat())
+            if result.succeeded:
+                self.persist_sign_record(sign_record, str(now.date()), now.isoformat())
+            self.log(
+                f"本轮签到成功 {result.succeeded}/{result.total}，失败 {len(result.failed_chats)}"
+            )
+            return result
 
         def need_sign(last_date_str):
             if force_rerun:
@@ -1418,7 +1515,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         )
         while stop_event is None or not stop_event.is_set():
             try:
-                async with self.app:
+                async with self.client_session():
                     async with self.registered_handlers(
                         message_handler,
                         edited_handler,
@@ -1427,17 +1524,16 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                         self.log(f"当前时间: {now}")
                         now_date_str = str(now.date())
                         self.context = self.ensure_ctx()
-                        if need_sign(now_date_str):
-                            await sign_once()
+                        result = await sign_once() if need_sign(now_date_str) else None
 
-            except (OSError, errors.Unauthorized) as e:
+            except OSError as e:
                 logger.exception(e)
                 if await self.sleep_or_stop(stop_event, 30):
                     break
                 continue
 
             if only_once:
-                break
+                return result
             cron_it = croniter(self._validate_sign_at(config.sign_at), now)
             next_run: datetime = cron_it.next(datetime) + timedelta(
                 seconds=random.randint(0, int(config.random_seconds))
@@ -1467,7 +1563,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
     ):
         if self.user is None:
             await self.login(print_chat=False)
-        async with self.app:
+        async with self.client_session():
             return await self.send_message(
                 chat_id,
                 text,
@@ -1486,7 +1582,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
     ):
         if self.user is None:
             await self.login(print_chat=False)
-        async with self.app:
+        async with self.client_session():
             return await self.send_dice(
                 chat_id,
                 emoji,
@@ -1713,8 +1809,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                         self.context.chat_messages[route_key][message.id] = None
                         return None
                     self.log(f"忽略消息: {readable_message(message)}")
-            self.log(f"等待超时: \nchat: \n{chat} \naction: {action}", level="WARNING")
-            return None
+            raise WorkerError("等待签到消息超时")
         finally:
             self.context.waiter.sub(route_key)
             self.context.waiting_message = None
@@ -1738,8 +1833,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 ),
             )
             self.log("点击完成")
-        except (errors.BadRequest, TimeoutError) as e:
-            self.log(e, level="ERROR")
+        except (errors.BadRequest, TimeoutError) as exc:
+            raise WorkerError("签到按钮回调失败") from exc
 
     async def schedule_messages(
         self,
@@ -1755,7 +1850,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         if self.user is None:
             await self.login(print_chat=False)
         results = []
-        async with self.app:
+        async with self.client_session():
             for n in range(next_times):
                 next_dt: datetime = it.next(ret_type=datetime) + timedelta(
                     seconds=random.randint(0, random_seconds)
@@ -1778,7 +1873,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
     async def get_schedule_messages(self, chat_id: Union[int, str]):
         if self.user is None:
             await self.login(print_chat=False)
-        async with self.app:
+        async with self.client_session():
             messages = await self._call_telegram_api(
                 "messages.GetScheduledHistory",
                 lambda: self.app.get_scheduled_messages(chat_id),
@@ -2058,7 +2153,7 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                 self.on_message,
                 filters.text & filters.chat(cfg.chat_ids),
             )
-            async with self.app:
+            async with self.client_session():
                 async with self.registered_handlers(handler):
                     self.log("开始监控...")
                     await self.wait_until_stopped(stop_event)

@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -117,7 +116,10 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 "error": {
                     "code": "validation_error",
                     "message": "请求参数校验失败",
-                    "details": jsonable_encoder(exc.errors()),
+                    "details": [
+                        {"loc": item["loc"], "type": item["type"]}
+                        for item in exc.errors()
+                    ],
                 }
             },
         )

@@ -8,14 +8,14 @@ from pyrogram.types import Object
 
 from tg_signer import __version__
 from tg_signer.config import parse_chat_id_or_username
-from tg_signer.core import UserSigner
+from tg_signer.core import UserSigner, WorkerError
+from tg_signer.locks import LockUnavailableError
 from tg_signer.services import (
+    MAX_LOG_TAIL,
     ConfigKind,
     delete_config,
-    list_log_names,
     list_task_names,
     load_config,
-    load_log,
     load_sign_records,
     load_user_infos,
     save_config,
@@ -77,9 +77,9 @@ def _task_response(task: ManagedTask) -> TaskResponse:
 
 def _service_error(exc: Exception) -> ApiError:
     if isinstance(exc, FileNotFoundError):
-        return ApiError(404, "not_found", str(exc))
+        return ApiError(404, "not_found", "请求的资源不存在")
     if isinstance(exc, (ValueError, TypeError, json.JSONDecodeError)):
-        return ApiError(422, "invalid_data", str(exc))
+        return ApiError(422, "invalid_data", "配置或请求参数无效，请检查输入")
     return ApiError(500, "service_error", "服务处理失败")
 
 
@@ -108,12 +108,17 @@ def _signer(request: Request, account: str | None, task_name: str = "api-action"
         session_string=settings.session_string,
         in_memory=settings.in_memory,
         loop=asyncio.get_running_loop(),
+        interactive=False,
     )
 
 
 async def _with_timeout(awaitable, timeout: float):
     try:
         return await asyncio.wait_for(awaitable, timeout=timeout)
+    except WorkerError as exc:
+        raise ApiError(409, "worker_not_ready", str(exc)) from exc
+    except LockUnavailableError as exc:
+        raise ApiError(409, "session_busy", "Telegram 会话正被其他进程使用") from exc
     except asyncio.TimeoutError as exc:
         raise ApiError(504, "operation_timeout", "Telegram 操作执行超时") from exc
 
@@ -252,20 +257,19 @@ async def sign_records(
 
 @api_router.get("/logs", response_model=list[str])
 async def logs(request: Request):
-    return list_log_names(_settings(request).log_dir)
+    return [_manager(request).task_log.name]
 
 
 @api_router.get("/logs/{log_name}", response_model=LogResponse)
 async def log_lines(
     log_name: str,
     request: Request,
-    tail: int = Query(default=200, ge=1, le=2_000),
+    tail: int = Query(default=200, ge=1, le=MAX_LOG_TAIL),
 ):
-    try:
-        lines = load_log(_settings(request).log_dir, log_name, limit=tail)
-    except Exception as exc:  # noqa: BLE001
-        raise _service_error(exc)
-    return LogResponse(name=log_name, lines=lines)
+    log = _manager(request).task_log
+    if log_name != log.name:
+        raise ApiError(404, "not_found", "日志不存在")
+    return LogResponse(name=log.name, lines=log.tail(tail))
 
 
 @api_router.get("/tasks", response_model=list[TaskResponse])

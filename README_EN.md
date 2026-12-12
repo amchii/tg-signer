@@ -159,10 +159,32 @@ tg-signer serve --host 127.0.0.1 --port 8080
 tg-signer server tasks
 tg-signer server start signer my_sign
 tg-signer server start monitor my_monitor
-tg-signer server start automation my_auto
-tg-signer server run-once my_sign
+tg-signer server start automation my_auto --from-folder Sign
+tg-signer server run-once my_sign --from-folder 7
 tg-signer server stop <task_id>
 ```
+
+The server never prompts for input. Run `tg-signer login` with the same account
+and session directory first, or provide a valid `TG_SESSION_STRING`. For AI tasks,
+set `OPENAI_API_KEY` or run `tg-signer llm-config` before starting the task.
+Revoked authorization stops the run without replaying completed actions.
+With `--in-memory` and no explicit session string, re-submit the task after
+logging in. The server reads the updated `.session_string` file on the next request.
+
+The console and log API expose only `tasks.log`, which retains the latest 2,000
+task status changes in memory until the server restarts. Full exceptions and
+tracebacks remain in the local diagnostic logs.
+
+`server start` and `server run-once` accept an optional `--from-folder` name or ID. Each explicit
+selection triggers a fresh lookup even when another task has logged in to the
+same account. Folder discovery leaves the configured check-in targets unchanged.
+
+A chat counts as successful when all configured actions finish. This does not
+guarantee that a bot confirmed the check-in. The console and `server run-once`
+list failed chats. At least one successful chat writes the daily record to avoid
+duplicate sends. If all chats fail or the list is empty, the task fails and
+leaves existing records unchanged. Local `run-once` and `server run-once` in
+wait mode then exit with a nonzero code.
 
 When neither `TG_SIGNER_API_TOKEN` nor `TG_SIGNER_API_TOKEN_FILE` is set, the first
 start creates `<workdir>/api.token`; the local `server` commands read this file by

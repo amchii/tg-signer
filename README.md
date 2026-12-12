@@ -149,10 +149,28 @@ tg-signer serve --host 127.0.0.1 --port 8080
 tg-signer server tasks
 tg-signer server start signer my_sign
 tg-signer server start monitor my_monitor
-tg-signer server start automation my_auto
-tg-signer server run-once my_sign
+tg-signer server start automation my_auto --from-folder Sign
+tg-signer server run-once my_sign --from-folder 7
 tg-signer server stop <task_id>
 ```
+
+服务端不读取终端输入。请先用同一账号和会话目录运行 `tg-signer login`，或提供有效的
+`TG_SESSION_STRING`。使用 AI 的任务还需预先设置 `OPENAI_API_KEY` 或运行
+`tg-signer llm-config`。缺少配置或登录失效时，任务会报告错误。
+Telegram 授权失效会终止本轮执行，不会重放已执行的动作。使用 `--in-memory` 且没有显式
+提供会话字符串时，补登录后重新提交任务即可，服务会重新读取对应的 `.session_string` 文件。
+
+控制台和日志 API 只提供 `tasks.log`，记录本次服务启动以来最近 2,000 条任务状态变化。
+服务重启后清空。完整异常和调用栈仍保留在本机诊断日志中，不能通过 API 读取。
+
+`server start` 和 `server run-once` 均可省略 `--from-folder`。显式传入名称或 ID 时，
+每次启动都会重新查询该 Folder，即使其他任务已登录同一个账号。Folder 用于发现对话，
+签到目标仍由任务配置决定。
+
+单次签到按配置中的聊天逐项统计。成功表示该项的全部动作执行完成，不保证对方机器人已确认签到。
+部分成功时，控制台和 `server run-once` 会列出失败的聊天。只要有一项成功，就写入当天记录，
+防止自动调度重复发送。全部失败或没有聊天时，任务失败，不新增或覆盖记录。
+本地 `run-once` 和等待结果的 `server run-once` 在这种情况下返回非零退出码。
 
 若未设置 `TG_SIGNER_API_TOKEN` 或 `TG_SIGNER_API_TOKEN_FILE`，首次启动会生成
 `<workdir>/api.token`，本机 `server` 命令默认读取该文件。除健康检查外，业务接口、

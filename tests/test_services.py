@@ -4,6 +4,7 @@ import pytest
 
 from tg_signer.services import (
     MAX_LOG_TAIL,
+    TaskLog,
     config_path,
     list_log_names,
     list_task_names,
@@ -105,3 +106,13 @@ def test_logs_are_selected_from_whitelist_and_tail_is_bounded(tmp_path):
         load_log(log_dir, "app.log", limit=MAX_LOG_TAIL + 1)
     with pytest.raises(ValueError):
         load_log(log_dir, "../app.log")
+
+
+def test_task_log_retains_only_latest_events():
+    log = TaskLog()
+    for index in range(MAX_LOG_TAIL + 1):
+        log.record(str(index), "monitor", "persistent", "running")
+    lines = log.tail(MAX_LOG_TAIL)
+    assert len(lines) == MAX_LOG_TAIL
+    assert lines[0].split()[1] == "1"
+    assert lines[-1].split()[1] == str(MAX_LOG_TAIL)

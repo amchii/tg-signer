@@ -296,3 +296,51 @@ def test_read_only_command_is_not_blocked_by_session_lease(tmp_path):
         lock.release()
 
     assert result.exit_code == 0, result.output
+
+
+def test_server_cli_forwards_folder_and_reports_partial_result(monkeypatch):
+    requests = []
+    task = {
+        "id": "task-id",
+        "kind": "signer",
+        "account": "acct",
+        "task_name": "daily",
+        "status": "starting",
+    }
+
+    class FakeClient:
+        async def request(self, method, path, **kwargs):
+            requests.append((path, kwargs["json_body"]["folder"]))
+            return task
+
+        async def wait_for_task(self, task_id):
+            return {
+                **task,
+                "status": "completed",
+                "result": {
+                    "total": 2,
+                    "succeeded": 1,
+                    "failed": 1,
+                    "failed_chats": ["@bad"],
+                    "outcome": "partial",
+                },
+            }
+
+    monkeypatch.setattr(server_cli, "_client", lambda obj: FakeClient())
+    runner = CliRunner()
+    start = runner.invoke(
+        server_cli.tg_signer,
+        ["server", "start", "signer", "daily", "--from-folder", "7"],
+    )
+    assert start.exit_code == 0, start.output
+    once = runner.invoke(
+        server_cli.tg_signer,
+        ["server", "run-once", "daily", "--from-folder", "My Folder"],
+    )
+    assert once.exit_code == 0, once.output
+    assert requests == [
+        ("/api/v1/tasks", "7"),
+        ("/api/v1/actions/run-once", "My Folder"),
+    ]
+    assert "签到成功 1/2，失败 1" in once.output
+    assert "@bad" in once.output
