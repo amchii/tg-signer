@@ -329,10 +329,10 @@ class TaskManager:
   `MessageHandler` 和 `EditedMessageHandler` 可以共用该 group。注册和删除必须同时携带
   `(handler, group)`，保证重叠监听同一 Chat 的任务都能收到更新，且停止一个任务不会
   影响其他任务。
-- handler 清理分为逻辑失效和物理删除两步：worker 退出时先同步标记其 handler 已失效，
-  callback 入口必须拒绝后续更新；随后在 dispatcher lock 下删除 handler。物理删除如果
-  被 worker 取消打断，由共享 Client 持有清理任务并在锁释放后完成，避免产生仍会执行业务
-  的残留 handler 或无人读取的后台异常。
+- Kurigram 2.2.27 的 `add_handler` 和 `remove_handler` 同步更新分组，由 dispatcher
+  内部管理锁。worker 退出时先标记回调失效，阻止正在分发的更新调用旧回调，再调用
+  `remove_handler` 移除注册。共享 Client 持有清理任务，确保 worker 取消后仍能完成清理
+  并读取异常。
 - `UserSigner` 在 cron 休眠期间释放 Telegram Client；每轮活跃执行进入 Client 上下文后
   注册一次 handler，退出前精确移除。后续轮次可以重新注册相同 handler 对象，但不能在
   dispatcher 中累积或跨 Client 上下文残留。
@@ -604,8 +604,7 @@ NiceGUI 移除后删除：
 
 - signer 每轮 cron 活跃执行只注册一次 handler，退出 Client 上下文后完整移除，多轮执行
   不会累积 handler。
-- dispatcher lock 被占用且 worker 被强制取消时，handler 先逻辑失效；锁释放后由 Client
-  完成物理删除，并读取后台清理异常。
+- 模拟清理延迟，在 worker 被取消时验证旧回调已失效，随后由 Client 完成移除。
 - monitor/automation 停止后移除 handler 并等待所有子任务结束。
 - worker 和 Client 在当前运行事件循环中创建和关闭。
 - 两个不同 workdir 使用相同 `(session_dir, account)` 时仍会发生锁冲突。

@@ -6,11 +6,12 @@ import os
 import pathlib
 import random
 import time
-from collections import Counter, OrderedDict, defaultdict
+from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from datetime import time as dt_time
 from itertools import count
+from traceback import format_tb
 from typing import (
     Annotated,
     Awaitable,
@@ -38,6 +39,7 @@ from pyrogram.storage import SQLiteStorage
 from pyrogram.types import (
     Chat,
     Folder,
+    ForumTopic,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -65,7 +67,7 @@ from tg_signer.config import (
 )
 
 from ._kurigram import SafeGetForumTopics
-from .ai_tools import AITools, OpenAIConfigManager
+from .ai_tools import AIRequestError, AITools, OpenAIConfigManager
 from .locks import SessionLease, acquire_session_lease, session_resource_key
 from .notification.server_chan import sc_send
 from .sign_record_store import SignRecordStore
@@ -75,6 +77,7 @@ from .utils import get_timezone as _get_timezone
 logger = logging.getLogger("tg-signer")
 
 DICE_EMOJIS = ("🎲", "🎯", "🏀", "⚽", "🎳", "🎰")
+_PROXY_DEFAULT_PORTS = {"socks4": 1080, "socks5": 1080, "http": 8080}
 
 Session.START_TIMEOUT = 5  # 原始超时时间为2秒，但一些代理访问会超时，所以这里调大一点
 
@@ -202,10 +205,10 @@ def chat_has_forum_topics(chat: Chat) -> bool:
     )
 
 
-def readable_topic(topic) -> str:
+def readable_topic(topic: ForumTopic) -> str:
     none_or_dash = lambda x: x or "-"  # noqa: E731
     return (
-        f"message_thread_id: {topic.id}, title: {none_or_dash(topic.title)}, "
+        f"message_thread_id: {topic.id}, title: {none_or_dash(topic.name)}, "
         f"closed: {bool(getattr(topic, 'is_closed', False))}, "
         f"pinned: {bool(getattr(topic, 'is_pinned', False))}"
     )
@@ -294,47 +297,18 @@ class Client(SafeGetForumTopics, BaseClient):
                             self._session_lease = None
 
     async def add_handler_async(self, handler, group: int = 0):
-        """注册 dispatcher handler，并等待它对 dispatcher 可见。
-
-        Pyrogram 公开的 ``add_handler`` 只调度内部任务，会在 dispatcher 更新前返回。
-        worker 生命周期代码需要在开始 Telegram 操作前获得确定的注册完成边界。
-        """
-        locks = list(self.dispatcher.locks_list)
-        acquired_locks = []
-        try:
-            for lock in locks:
-                await lock.acquire()
-                acquired_locks.append(lock)
-            if group not in self.dispatcher.groups:
-                self.dispatcher.groups[group] = []
-                self.dispatcher.groups = OrderedDict(
-                    sorted(self.dispatcher.groups.items())
-                )
-            if handler not in self.dispatcher.groups[group]:
-                self.dispatcher.groups[group].append(handler)
-        finally:
-            for lock in reversed(acquired_locks):
-                lock.release()
+        """Kurigram 2.2.27 同步更新分组，保留 worker 的可等待接口。"""
+        if handler not in self.dispatcher.groups.get(group, ()):
+            self.add_handler(handler, group)
         return handler, group
 
     async def remove_handler_async(self, handler, group: int = 0) -> bool:
-        """以可等待且幂等的方式移除 dispatcher handler。"""
-        locks = list(self.dispatcher.locks_list)
-        acquired_locks = []
+        """重复清理已移除的 handler 时返回 False。"""
         try:
-            for lock in locks:
-                await lock.acquire()
-                acquired_locks.append(lock)
-            handlers = self.dispatcher.groups.get(group)
-            if handlers is None or handler not in handlers:
-                return False
-            handlers.remove(handler)
-            if not handlers:
-                del self.dispatcher.groups[group]
-            return True
-        finally:
-            for lock in reversed(acquired_locks):
-                lock.release()
+            self.remove_handler(handler, group)
+        except ValueError:
+            return False
+        return True
 
     def allocate_handler_group(self) -> int:
         """返回为单个 worker 实例保留的 dispatcher group。"""
@@ -385,9 +359,10 @@ class Client(SafeGetForumTopics, BaseClient):
         return self.session_string
 
     async def log_out(self):
-        await super().log_out()
+        result = await super().log_out()
         if self.session_string_file.is_file():
             os.remove(self.session_string_file)
+        return result
 
 
 def get_api_config():
@@ -403,7 +378,7 @@ def get_proxy(proxy: str = None):
         return {
             "scheme": r.scheme,
             "hostname": r.hostname,
-            "port": r.port,
+            "port": r.port or _PROXY_DEFAULT_PORTS.get(r.scheme),
             "username": r.username,
             "password": r.password,
         }
@@ -443,6 +418,17 @@ def make_dirs(path: pathlib.Path, exist_ok=True):
     if not path.is_dir():
         os.makedirs(path, exist_ok=exist_ok)
     return path
+
+
+def get_event_loop() -> asyncio.AbstractEventLoop:
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop
 
 
 ConfigT = TypeVar("ConfigT", bound=BaseJSONConfig)
@@ -497,15 +483,14 @@ class BaseUserWorker(Generic[ConfigT]):
         self._proxy = proxy
         if workdir:
             self._workdir = pathlib.Path(workdir)
+        self.loop = loop if loop is not None else get_event_loop()
         self.app = get_client(
             account,
             proxy,
             workdir=self._session_dir,
             session_string=session_string,
             in_memory=in_memory,
-            loop=loop,
         )
-        self.loop = self.app.loop
         self.user: Optional[User] = None
         self._config = None
         self._handler_group: int | None = None
@@ -606,12 +591,8 @@ class BaseUserWorker(Generic[ConfigT]):
     def ensure_ctx(self):
         return {}
 
-    def app_run(self, coroutine=None):
-        if coroutine is not None:
-            run = self.loop.run_until_complete
-            run(coroutine)
-        else:
-            self.app.run()
+    def app_run(self, coroutine):
+        self.loop.run_until_complete(coroutine)
 
     @property
     def workdir(self) -> pathlib.Path:
@@ -876,6 +857,7 @@ class BaseUserWorker(Generic[ConfigT]):
                 _LOGIN_USERS.pop(self.app.key, None)
                 self.user = None
                 return None
+            await self.app.initialize()
             result = await self.app.log_out()
             _LOGIN_USERS.pop(self.app.key, None)
             self.user = None
@@ -1325,7 +1307,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.log(f"等待处理动作: {action}")
             await self.wait_for(chat, action)
             self.log(f"处理完成: {action}")
-            self.context.waiting_message = None
             await asyncio.sleep(chat.action_interval)
 
     async def run(
@@ -1395,13 +1376,23 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     route_key = await self.resolve_chat_route_key(chat)
                     self.context.sign_chats[route_key].append(chat)
                     await self.sign_a_chat(chat)
-                except errors.RPCError as _e:
-                    self.log(f"签到失败: {_e} \nchat: \n{chat}")
-                    logger.warning(_e, exc_info=True)
-                    continue
-
-                if route_key is not None:
-                    self.context.chat_messages[route_key].clear()
+                except (ConnectionError, TimeoutError):
+                    # Telegram 连接异常交给账号级循环退避重试。
+                    raise
+                except Exception as exc:
+                    detail = (
+                        str(exc)
+                        if isinstance(exc, AIRequestError)
+                        else type(exc).__name__
+                    )
+                    stack = "".join(format_tb(exc.__traceback__)).rstrip()
+                    self.log(
+                        f"聊天 {chat.chat_id} 签到失败，跳过当前聊天（{detail}）\n{stack}",
+                        level="WARNING",
+                    )
+                finally:
+                    if route_key is not None:
+                        self.context.chat_messages[route_key].clear()
                 await asyncio.sleep(config.sign_interval)
             self.persist_sign_record(sign_record, str(now.date()), now.isoformat())
 
@@ -1691,37 +1682,42 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             )
         route_key = self.get_runtime_route_key(chat)
         self.context.waiter.add(route_key)
-        start = time.perf_counter()
-        last_message = None
-        while time.perf_counter() - start < timeout:
-            await asyncio.sleep(0.3)
-            messages_dict = self.context.chat_messages.get(route_key)
-            if not messages_dict:
-                continue
-            messages = list(messages_dict.values())
-            # 暂无新消息
-            if messages[-1] == last_message:
-                continue
-            last_message = messages[-1]
-            for message in messages:
-                if message is None:
+        try:
+            start = time.perf_counter()
+            last_message = None
+            while time.perf_counter() - start < timeout:
+                await asyncio.sleep(0.3)
+                messages_dict = self.context.chat_messages.get(route_key)
+                if not messages_dict:
                     continue
-                self.context.waiting_message = message
-                ok = False
-                if isinstance(action, ClickKeyboardByTextAction):
-                    ok = await self._click_keyboard_by_text(action, message)
-                elif isinstance(action, ReplyByCalculationProblemAction):
-                    ok = await self._reply_by_calculation_problem(action, message)
-                elif isinstance(action, ChooseOptionByImageAction):
-                    ok = await self._choose_option_by_image(action, message, messages)
-                if ok:
-                    self.context.waiter.sub(route_key)
-                    # 将消息ID对应value置为None，保证收到消息的编辑时消息所处的顺序
-                    self.context.chat_messages[route_key][message.id] = None
-                    return None
-                self.log(f"忽略消息: {readable_message(message)}")
-        self.log(f"等待超时: \nchat: \n{chat} \naction: {action}", level="WARNING")
-        return None
+                messages = list(messages_dict.values())
+                # 暂无新消息
+                if messages[-1] == last_message:
+                    continue
+                last_message = messages[-1]
+                for message in messages:
+                    if message is None:
+                        continue
+                    self.context.waiting_message = message
+                    ok = False
+                    if isinstance(action, ClickKeyboardByTextAction):
+                        ok = await self._click_keyboard_by_text(action, message)
+                    elif isinstance(action, ReplyByCalculationProblemAction):
+                        ok = await self._reply_by_calculation_problem(action, message)
+                    elif isinstance(action, ChooseOptionByImageAction):
+                        ok = await self._choose_option_by_image(
+                            action, message, messages
+                        )
+                    if ok:
+                        # 保留消息 ID 的位置，以便处理后续编辑。
+                        self.context.chat_messages[route_key][message.id] = None
+                        return None
+                    self.log(f"忽略消息: {readable_message(message)}")
+            self.log(f"等待超时: \nchat: \n{chat} \naction: {action}", level="WARNING")
+            return None
+        finally:
+            self.context.waiter.sub(route_key)
+            self.context.waiting_message = None
 
     async def request_callback_answer(
         self,

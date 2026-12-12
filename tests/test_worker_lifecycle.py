@@ -1,12 +1,11 @@
 import asyncio
-from collections import OrderedDict
 from types import SimpleNamespace
 
 import pytest
 
 from tg_signer.automation import UserAutomation
 from tg_signer.config import AutomationConfig, MonitorConfig, SignConfigV3
-from tg_signer.core import Client, UserMonitor, UserSigner
+from tg_signer.core import UserMonitor, UserSigner
 
 
 class DummyApp:
@@ -54,18 +53,15 @@ class DummyApp:
 
 
 @pytest.mark.asyncio
-async def test_client_handler_cleanup_is_awaitable_and_idempotent():
-    client = object.__new__(Client)
-    lock = asyncio.Lock()
+async def test_client_handler_cleanup_is_awaitable_and_idempotent(signer_factory):
+    client = signer_factory().app
     shared_handler = object()
-    client.dispatcher = SimpleNamespace(
-        locks_list=[lock],
-        groups=OrderedDict({0: [shared_handler]}),
-    )
+    client.add_handler(shared_handler)
     first_handler = object()
     second_handler = object()
 
     assert await client.add_handler_async(first_handler) == (first_handler, 0)
+    await client.add_handler_async(first_handler)
     await client.add_handler_async(second_handler)
     assert client.dispatcher.groups == {
         0: [shared_handler, first_handler, second_handler]
@@ -77,23 +73,16 @@ async def test_client_handler_cleanup_is_awaitable_and_idempotent():
     assert client.dispatcher.groups == {0: [shared_handler]}
     assert await client.remove_handler_async(shared_handler) is True
     assert client.dispatcher.groups == {}
-    assert not lock.locked()
 
 
 @pytest.mark.asyncio
-async def test_shared_client_assigns_each_worker_a_distinct_handler_group():
-    client = object.__new__(Client)
-    client._handler_group_counter = iter(range(1, 10))
-    client.dispatcher = SimpleNamespace(
-        locks_list=[],
-        groups=OrderedDict(),
-    )
-    first_worker = object.__new__(UserSigner)
-    first_worker.app = client
-    first_worker._handler_group = None
-    second_worker = object.__new__(UserSigner)
-    second_worker.app = client
-    second_worker._handler_group = None
+async def test_shared_client_assigns_each_worker_a_distinct_handler_group(
+    signer_factory,
+):
+    first_worker = signer_factory(task_name="first")
+    second_worker = signer_factory(task_name="second")
+    client = first_worker.app
+    assert second_worker.app is client
 
     async def first_callback(*_args):
         return None
@@ -118,20 +107,21 @@ async def test_shared_client_assigns_each_worker_a_distinct_handler_group():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_cleanup_disables_handler_before_background_removal():
-    client = object.__new__(Client)
-    client.loop = asyncio.get_running_loop()
-    client._handler_group_counter = iter(range(1, 10))
-    client._handler_cleanup_tasks = set()
-    dispatcher_lock = asyncio.Lock()
-    client.dispatcher = SimpleNamespace(
-        locks_list=[dispatcher_lock],
-        groups=OrderedDict(),
-    )
-    worker = object.__new__(UserSigner)
-    worker.app = client
-    worker._handler_group = None
-    worker._handler_registrations = {}
+async def test_cancelled_cleanup_disables_handler_before_background_removal(
+    signer_factory, monkeypatch
+):
+    worker = signer_factory()
+    client = worker.app
+    remove_handler = client.remove_handler_async
+    cleanup_started = asyncio.Event()
+    allow_removal = asyncio.Event()
+
+    async def delayed_removal(handler, group):
+        cleanup_started.set()
+        await allow_removal.wait()
+        return await remove_handler(handler, group)
+
+    monkeypatch.setattr(client, "remove_handler_async", delayed_removal)
     callback_calls = 0
 
     async def callback(*_args):
@@ -152,24 +142,20 @@ async def test_cancelled_cleanup_disables_handler_before_background_removal():
     await handler.callback(None, None)
     assert callback_calls == 1
 
-    await dispatcher_lock.acquire()
     leave_body.set()
-    for _ in range(10):
-        if client._handler_cleanup_tasks:
-            break
-        await asyncio.sleep(0)
+    await asyncio.wait_for(cleanup_started.wait(), timeout=1)
     assert client._handler_cleanup_tasks
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    # 物理删除仍在等待 dispatcher，但逻辑墓碑会阻止新更新进入旧 callback。
+    # 即使删除尚未完成，旧回调也应立即停止处理更新。
     assert client.dispatcher.groups == {1: [handler]}
     await handler.callback(None, None)
     assert callback_calls == 1
 
-    dispatcher_lock.release()
+    allow_removal.set()
     await client.wait_for_handler_cleanups()
     assert client.dispatcher.groups == {}
     assert client._handler_cleanup_tasks == set()
