@@ -7,11 +7,12 @@ import pathlib
 import random
 import sqlite3
 import struct
+import tempfile
 import time
 from collections import Counter, defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from datetime import time as dt_time
 from itertools import count
@@ -71,7 +72,12 @@ from tg_signer.config import (
 
 from ._kurigram import SafeGetForumTopics
 from .ai_tools import AIRequestError, AITools, OpenAIConfigManager
-from .locks import SessionLease, acquire_session_lease, session_resource_key
+from .locks import (
+    SESSION_LEASES,
+    SessionLease,
+    acquire_session_lease,
+    session_resource_key,
+)
 from .notification.server_chan import sc_send
 from .services import AccountCache, AccountProfile, FolderInfo, FolderSnapshot
 from .sign_record_store import SignRecordStore
@@ -104,14 +110,14 @@ class WorkerError(RuntimeError):
 class LoginRequired(WorkerError):
     def __init__(self):
         super().__init__(
-            "Telegram 会话未登录或已失效，请先用 tg-signer login 登录对应账号"
+            "Telegram 会话未登录或已失效，请在控制台「账户」重新登录。普通模式也可用 tg-signer login"
         )
 
 
 class InvalidSession(WorkerError):
     def __init__(self):
         super().__init__(
-            "无法读取 Telegram 会话，请检查文件权限和内容，或用 tg-signer login 重新登录"
+            "无法读取 Telegram 会话，请检查文件权限和内容，或重新登录（控制台「账户」或 tg-signer login）"
         )
 
 
@@ -313,7 +319,11 @@ class Client(SafeGetForumTopics, BaseClient):
     async def authorize(self):
         if not _INTERACTIVE_LOGIN.get():
             raise LoginRequired()
-        return await super().authorize()
+        user = await super().authorize()
+        if self.in_memory:
+            # 同一 CLI 命令可能多次连接，临时授权只在此客户端内复用。
+            self.storage.session_string = await self.export_session_string()
+        return user
 
     async def load_session(self):
         try:
@@ -435,26 +445,6 @@ class Client(SafeGetForumTopics, BaseClient):
         while tasks := tuple(getattr(self, "_handler_cleanup_tasks", ())):
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    @property
-    def session_string_file(self):
-        return self.workdir / (self.name + ".session_string")
-
-    async def save_session_string(self):
-        session = await self.export_session_string()
-        self.session_string_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(
-            self.session_string_file,
-            "w",
-            opener=lambda path, flags: os.open(path, flags, 0o600),
-        ) as fp:
-            fp.write(session)
-
-    async def log_out(self):
-        result = await super().log_out()
-        if self.session_string_file.is_file():
-            os.remove(self.session_string_file)
-        return result
-
 
 def get_api_config():
     api_id = int(os.environ.get("TG_API_ID", 611335))
@@ -476,28 +466,26 @@ def get_proxy(proxy: str = None):
     return None
 
 
+def forget_client(key: str):
+    _LOGIN_USERS.pop(key, None)
+    _CLIENT_INSTANCES.pop(key, None)
+
+
 def get_client(
     name: str = "my_account",
     proxy: dict = None,
     workdir: Union[str, pathlib.Path] = ".",
     session_string: str = None,
     in_memory: bool = False,
+    fresh_session: bool = False,
     **kwargs,
 ) -> Client:
     proxy = proxy or get_proxy()
     api_id, api_hash = get_api_config()
-    # 在查询缓存前读取本地会话，补登录或更新后按新的会话身份复用客户端和租约。
-    if in_memory and not session_string:
-        session_file = pathlib.Path(workdir) / (name + ".session_string")
-        try:
-            if session_file.is_file():
-                session_string = (
-                    session_file.read_text(encoding="utf-8").strip() or None
-                )
-        except (OSError, UnicodeError) as exc:
-            raise InvalidSession() from exc
     key = session_resource_key(workdir, name, session_string)
-    if key in _CLIENT_INSTANCES:
+    if in_memory and not session_string:
+        key = f"memory:{key}"
+    if not fresh_session and key in _CLIENT_INSTANCES:
         return _CLIENT_INSTANCES[key]
     client = Client(
         name,
@@ -510,7 +498,8 @@ def get_client(
         key=key,
         **kwargs,
     )
-    _CLIENT_INSTANCES[key] = client
+    if not fresh_session:
+        _CLIENT_INSTANCES[key] = client
     return client
 
 
@@ -578,6 +567,7 @@ class BaseUserWorker(Generic[ConfigT]):
         *,
         loop: Optional[asyncio.AbstractEventLoop] = None,
         interactive: bool = True,
+        fresh_session: bool = False,
     ):
         self.interactive = interactive
         self.task_name = task_name or "my_task"
@@ -591,7 +581,7 @@ class BaseUserWorker(Generic[ConfigT]):
             self._session_dir,
             account,
             in_memory,
-            session_string,
+            None if fresh_session else session_string,
         )
         self.loop = loop if loop is not None else get_event_loop()
         self.app = get_client(
@@ -599,7 +589,8 @@ class BaseUserWorker(Generic[ConfigT]):
             proxy,
             workdir=self._session_dir,
             session_string=session_string,
-            in_memory=in_memory,
+            in_memory=in_memory or fresh_session,
+            fresh_session=fresh_session,
         )
         self.user: Optional[User] = None
         self._config = None
@@ -620,11 +611,12 @@ class BaseUserWorker(Generic[ConfigT]):
         finally:
             _INTERACTIVE_LOGIN.reset(token)
 
-    def session_lease(self) -> SessionLease:
-        return acquire_session_lease(
+    def session_lease(self, *, exclusive: bool = False) -> SessionLease:
+        return SESSION_LEASES.acquire(
             self._session_dir,
             self._account,
             self.app.session_string,
+            exclusive=exclusive,
         )
 
     @staticmethod
@@ -856,11 +848,10 @@ class BaseUserWorker(Generic[ConfigT]):
         for d in self.get_task_list():
             print_to_user(d)
 
-    def _bind_account(self, me: User):
+    @staticmethod
+    def _account_profile(me: User) -> AccountProfile:
         name = " ".join(part for part in (me.first_name, me.last_name) if part)
-        self.account_cache.bind(
-            AccountProfile(user_id=me.id, name=name, username=me.username)
-        )
+        return AccountProfile(user_id=me.id, name=name, username=me.username)
 
     async def _fetch_folders(self, me: User, *, cache_required: bool = False):
         folders = await self._call_telegram_api(
@@ -881,7 +872,7 @@ class BaseUserWorker(Generic[ConfigT]):
         try:
             self.account_cache.save(me.id, snapshot)
             if cache_required:
-                self._bind_account(me)
+                self.account_cache.bind(self._account_profile(me))
         except OSError as exc:
             if cache_required:
                 raise WorkerError("无法保存 Folder 缓存，请检查工作目录权限") from exc
@@ -916,16 +907,19 @@ class BaseUserWorker(Generic[ConfigT]):
             )
         return folders
 
-    def set_me(self, user: User):
+    def set_me(self, user: User) -> AccountProfile:
         self.user = user
-        with open(
-            self.get_user_dir(user).joinpath("me.json"), "w", encoding="utf-8"
-        ) as fp:
-            fp.write(str(user))
+        profile = self._account_profile(user)
         try:
-            self._bind_account(user)
+            path = self.get_user_dir(user) / "me.json"
+            path.write_text(str(user), encoding="utf-8")
+        except OSError:
+            self.log("无法更新用户缓存", level="WARNING")
+        try:
+            self.account_cache.bind(profile)
         except OSError:
             self.log("无法更新账户缓存", level="WARNING")
+        return profile
 
     async def login(
         self,
@@ -964,9 +958,6 @@ class BaseUserWorker(Generic[ConfigT]):
                         if self.folder_warning is not None:
                             self.folder_warning(warning)
                     if first_login:
-                        await self._call_telegram_api(
-                            "auth.ExportAuthorization", app.save_session_string
-                        )
                         _LOGIN_USERS[key] = me
             else:
                 self.log_progress("检测到同账号已完成登录初始化，复用已有会话信息")
@@ -1039,20 +1030,62 @@ class BaseUserWorker(Generic[ConfigT]):
                 ensure_ascii=False,
             )
 
+    async def check_account(self):
+        async with self.client_session():
+            me = await self._call_telegram_api("users.GetFullUser", self.app.get_me)
+            return self.set_me(me)
+
+    async def save_login(
+        self, me: User, *, replace_existing: bool, sessions: dict[str, str]
+    ):
+        """普通模式只持久化 SQLite，内存模式仅在当前服务内保留授权。"""
+        directory = self._session_dir
+        name = self._account
+        memory = self.account_cache.in_memory
+        target = directory / (name + ".session")
+        if memory:
+            session = await self.app.export_session_string()
+        else:
+            await self.app.storage.save()
+        old = sessions.get(name)
+        exists = old is not None if memory else target.exists()
+        if exists and not replace_existing:
+            raise WorkerError("该账户已存在，请选择重新登录")
+        lease = (
+            nullcontext()
+            if memory and old is None
+            else SESSION_LEASES.acquire(directory, name, old, exclusive=True)
+        )
+        with lease:
+            if memory:
+                sessions[name] = session
+                self.account_cache = replace(self.account_cache, session_string=session)
+            else:
+                directory.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=directory) as tmp:
+                    path = pathlib.Path(tmp) / target.name
+                    with closing(sqlite3.connect(path)) as db:
+                        self.app.storage.conn.backup(db)
+                    path.chmod(0o600)
+                    path.replace(target)
+            if old or not memory:
+                forget_client(session_resource_key(directory, name, old))
+            self.set_me(me)
+
     async def logout(self):
         self.log("开始登出...")
-        with self.session_lease():
-            is_authorized = await self.app.connect()
-            if not is_authorized:
-                await self.app.storage.delete()
-                _LOGIN_USERS.pop(self.app.key, None)
+        with self.session_lease(exclusive=True):
+            try:
+                if not await self.app.connect():
+                    await self.app.disconnect()
+                    await self.app.storage.delete()
+                    return None
+                await self.app.initialize()
+                return await self._call_telegram_api("auth.LogOut", self.app.log_out)
+            finally:
+                await self.app._rollback_start()
+                forget_client(self.app.key)
                 self.user = None
-                return None
-            await self.app.initialize()
-            result = await self.app.log_out()
-            _LOGIN_USERS.pop(self.app.key, None)
-            self.user = None
-            return result
 
     async def send_message(
         self,

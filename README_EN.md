@@ -84,7 +84,7 @@ Options:
   --session-string TEXT           Telegram Session String. Overrides the
                                   `TG_SESSION_STRING` environment variable
                                   [env var: TG_SESSION_STRING]
-  --in-memory                     Store the session in memory instead of a file
+  --in-memory                     Keep the session in this process only
   --help                          Show this message and exit.
 
 Commands:
@@ -164,15 +164,31 @@ tg-signer server run-once my_sign --from-folder 7
 tg-signer server stop <task_id>
 ```
 
-The server never prompts for input. Run `tg-signer login` with the same account
-and session directory first, or provide a valid `TG_SESSION_STRING`. For AI tasks,
+Open Accounts in the console, choose a local account name and sign in with your
+phone, verification code and optional two-step password, or import a Kurigram
+session string. Submit credentials only to a trusted local server or over HTTPS.
+You can check authorization, sign in again or log out (revoking that session).
+Stop tasks using the session before replacing it or logging out. In file mode you can also run
+`tg-signer login` using the same session directory.
+The server never prompts for input. For AI tasks,
 set `OPENAI_API_KEY` or run `tg-signer llm-config` before starting the task.
 Revoked authorization stops the run without replaying completed actions.
-With `--in-memory` and no explicit session string, re-submit the task after
-logging in. The server reads the updated `.session_string` file on the next request.
+
+- File mode stores each Telegram session in `<account>.session` only.
+- With `tg-signer --in-memory serve`, console sign-ins last until the server exits.
+  Sign in again after a restart. A separate `tg-signer --in-memory login` command
+  cannot authorize another process.
+  Logging out removes all aliases sharing that session, even if Telegram has
+  already revoked it. Network errors leave the accounts in place for a retry.
+- Supply credentials explicitly with `--session-string` or `TG_SESSION_STRING`.
+  Legacy `.session_string` files are no longer read, written or deleted automatically.
+  You can import their contents in the console.
+
+These options only affect Telegram sessions. Configurations, user caches and
+check-in records remain in the working directory.
 
 The task dialog lists accounts from `.session` files or, with `--in-memory`,
-`.session_string` files. The default account is preselected when available.
+accounts signed in to the current server process. The default account is preselected when available.
 Discovery does not verify authorization. An explicit session string binds the
 server to one account and the API rejects attempts to select another.
 Starting the server, opening the dialog and switching accounts work offline.

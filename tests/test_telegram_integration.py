@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from click.testing import CliRunner
+from pyrogram import Client as BaseClient
 from pyrogram import filters, raw
+from pyrogram.client import Auth
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
 from pyrogram.types import Chat, ChatMember, ForumTopic, Message, User
 
@@ -128,7 +130,7 @@ def test_cli_commands_use_real_client(worker, telegram_server, args):
 
 
 @pytest.mark.asyncio
-async def test_login_parses_dialogs_topics_and_saves_session(
+async def test_login_parses_dialogs_topics_without_writing_session_string(
     worker, telegram_server, capsys
 ):
     await worker.login(num_of_dialogs=1)
@@ -142,10 +144,31 @@ async def test_login_parses_dialogs_topics_and_saves_session(
         (worker.get_user_dir(worker.user) / "latest_chats.json").read_text()
     )
     assert chats[0]["id"] == -1000000000005
-    assert worker.app.session_string_file.read_text() == telegram_server.session_string
+    assert not (worker.app.workdir / "acct.session_string").exists()
     assert not worker.app.is_connected
     assert not worker.app.is_initialized
     assert telegram_server.started == telegram_server.stopped
+
+
+@pytest.mark.asyncio
+async def test_interactive_memory_login_reconnects_without_files(
+    monkeypatch, signer_factory, telegram_server, tmp_path
+):
+    monkeypatch.setattr(Auth, "create", AsyncMock(return_value=bytes(256)))
+    worker = signer_factory(in_memory=True)
+
+    async def authorize():
+        await worker.app.storage.user_id(telegram_server.me.id)
+        await worker.app.storage.is_bot(False)
+        return await worker.app.get_me()
+
+    prompt = AsyncMock(side_effect=authorize)
+    monkeypatch.setattr(BaseClient, "authorize", prompt)
+    for _ in range(2):
+        async with worker.client_session():
+            assert worker.app.me.id == telegram_server.me.id
+    prompt.assert_awaited_once()
+    assert not list(tmp_path.glob("acct.session*"))
 
 
 @pytest.mark.asyncio
@@ -309,16 +332,19 @@ async def test_members_are_parsed_users(worker, telegram_server, capsys):
 
 
 @pytest.mark.asyncio
-async def test_logout_stops_client_and_deletes_session(worker, telegram_server):
+async def test_logout_stops_client_and_preserves_existing_string_file(
+    worker, telegram_server
+):
     telegram_server.responses[raw.functions.auth.LogOut] = raw.types.auth.LoggedOut()
-    worker.app.session_string_file.write_text(telegram_server.session_string)
+    existing = worker.app.workdir / "acct.session_string"
+    existing.write_text("unrelated")
 
     assert await worker.logout()
 
     assert telegram_server.started == telegram_server.stopped
     assert not worker.app.is_connected
     assert not worker.app.is_initialized
-    assert not worker.app.session_string_file.exists()
+    assert existing.read_text() == "unrelated"
 
 
 @pytest.mark.asyncio

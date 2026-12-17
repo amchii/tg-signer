@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from tg_signer.config import parse_chat_id_or_username
 from tg_signer.core import DICE_EMOJIS
@@ -46,8 +46,29 @@ class HealthResponse(ApiModel):
 class AccountListResponse(ApiModel):
     default_account: str
     fixed: bool
+    in_memory: bool
     accounts: list[str]
     profiles: dict[str, AccountProfile] = Field(default_factory=dict)
+
+
+class AccountRequest(ApiModel):
+    account: str
+
+    _account = field_validator("account")(validate_resource_name)
+
+
+class PhoneLoginRequest(AccountRequest):
+    phone: str = Field(min_length=1)
+    replace: bool = False
+
+
+class SessionImportRequest(AccountRequest):
+    session_string: SecretStr = Field(min_length=1)
+    replace: bool = False
+
+
+class LoginVerification(ApiModel):
+    value: SecretStr = Field(min_length=1)
 
 
 class FolderRefreshRequest(ApiModel):

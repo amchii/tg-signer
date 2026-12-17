@@ -337,8 +337,9 @@ class TaskManager:
 直接返回失败提示。独立 CLI 保留交互式配置和登录流程。交互权限保存在当前协程的
 `ContextVar` 中，复用同一 Client 的其他任务不会继承首次创建者的权限。
 授权失效时清除登录缓存并提示重新登录，只有临时连接错误进入签到退避重试。
-使用 `--in-memory` 且未传入会话字符串时，在查询客户端缓存前读取本地会话文件，
-补登录后重新提交任务即可使用新会话。
+普通模式只持久化 `.session`。使用 `--in-memory` 时，控制台登录的授权仅保存在服务进程内，
+由同步操作和托管任务共享。服务退出时清空授权，重启后需要重新登录。显式传入的
+会话字符串仍可作为固定账户使用。各模式均不自动读写或删除旧 `.session_string` 文件。
 
 为了支持 API 停止持续任务，需要做以下改造：
 
@@ -399,6 +400,11 @@ POST   /api/v1/configs/{kind}/{name}/validate
 
 ```text
 GET /api/v1/accounts
+POST /api/v1/accounts/login
+POST /api/v1/accounts/login/{login_id}
+DELETE /api/v1/accounts/login/{login_id}
+POST /api/v1/accounts/check
+POST /api/v1/accounts/logout
 GET /api/v1/folders?account=my_account
 POST /api/v1/folders/refresh
 GET /api/v1/users
@@ -409,9 +415,19 @@ GET /api/v1/logs/tasks.log?tail=200
 GET /api/v1/logs/signer.log?tail=200
 ```
 
-`accounts` 返回 `default_account`、`fixed`、`accounts` 和可用的 `profiles`，后者按账户名
-提供缓存的 Telegram 用户 ID、显示名称和用户名。普通模式仅列出 `.session`，内存模式仅列出
-`.session_string`，不读取文件内容或跟随符号链接。指定会话字符串时只返回绑定账户，
+`accounts/login` 接收 `account` 和 `phone` 或 `session_string`，替换已有账户需提供
+`replace: true`。返回的 `step` 为 `code` 或 `password` 时向对应的 `login_id` 提交
+`{"value":"…"}`，直到 `step` 为 `done`。验证码和密码不写入文件。等待验证的连接在
+取消、空闲 5 分钟或服务退出时释放。成功后按当前模式保存会话。检查和登出接口接收
+`account`。固定会话仅支持检查，使用中的会话不可替换或登出。
+
+用户缓存写入失败只记录警告，账户检查直接返回 Telegram 查询结果。新增内存账户时
+不占用同名文件会话的锁，替换时仍检查原授权的租约。退出内存账户时，如果 Telegram
+确认授权已失效，服务会移除使用该授权的所有别名。网络错误时保留账户供重试。
+
+`accounts` 返回 `default_account`、`fixed`、`in_memory`、`accounts` 和可用的 `profiles`，后者按账户名
+提供缓存的 Telegram 用户 ID、显示名称和用户名。普通模式仅列出 `.session`，
+不读取文件内容或跟随符号链接。内存模式仅列出当前进程已登录的账户。指定会话字符串时只返回绑定账户，
 指定其他账户返回 422。
 
 `GET /folders` 仅读取缓存，不创建 Telegram Client。返回 `updated_at` 和 `folders`。

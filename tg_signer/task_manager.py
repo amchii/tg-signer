@@ -291,6 +291,10 @@ class WorkerRuntime:
     session_string: str | None = None
     in_memory: bool = False
     sign_log: SignLog | None = None
+    sessions: dict[str, str] = field(default_factory=dict, repr=False)
+
+    def session_for(self, account: str) -> str | None:
+        return self.session_string or self.sessions.get(account)
 
     async def run(self, spec: TaskSpec, stop_event: asyncio.Event) -> Any:
         common = {
@@ -299,7 +303,7 @@ class WorkerRuntime:
             "proxy": self.proxy,
             "session_dir": self.session_dir,
             "workdir": self.workdir,
-            "session_string": self.session_string,
+            "session_string": self.session_for(spec.account),
             "in_memory": self.in_memory,
             "loop": asyncio.get_running_loop(),
             "interactive": False,

@@ -1459,3 +1459,29 @@ tbody tr:last-child td {
     transition-duration: 0.01ms !important;
   }
 }
+
+.account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.account-row > div {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+
+.account-row small {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink-soft);
+}
+
+#first-account { margin-bottom: 16px; }
+
+[hidden] { display: none !important; }
+#page-accounts .panel { padding: 22px; }

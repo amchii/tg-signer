@@ -91,6 +91,7 @@ class FileLock:
 class _LeaseState:
     lock: FileLock
     references: int
+    exclusive: bool
 
 
 class SessionLease:
@@ -155,6 +156,8 @@ class SessionLeaseRegistry:
         session_dir: Path | str,
         account: str,
         session_string: str | None = None,
+        *,
+        exclusive: bool = False,
     ) -> SessionLease:
         key, lock_path = self._session_identity(
             session_dir,
@@ -166,7 +169,9 @@ class SessionLeaseRegistry:
             if state is None:
                 lock = FileLock(lock_path, label=f"Telegram session '{account}'")
                 lock.acquire()
-                self._states[key] = _LeaseState(lock=lock, references=1)
+                self._states[key] = _LeaseState(lock, 1, exclusive)
+            elif exclusive or state.exclusive:
+                raise LockUnavailableError("Telegram 会话正在使用")
             else:
                 state.references += 1
         return SessionLease(self, key)

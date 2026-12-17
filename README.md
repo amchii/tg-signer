@@ -76,7 +76,7 @@ Options:
   --session-string TEXT           Telegram Session String,
                                   会覆盖环境变量`TG_SESSION_STRING`的值  [env var:
                                   TG_SESSION_STRING]
-  --in-memory                     是否将session存储在内存中，默认为False，存储在文件
+  --in-memory                     会话仅在当前进程内有效，不写入会话文件
   --help                          Show this message and exit.
 
 Commands:
@@ -154,14 +154,25 @@ tg-signer server run-once my_sign --from-folder 7
 tg-signer server stop <task_id>
 ```
 
-服务端不读取终端输入。请先用同一账号和会话目录运行 `tg-signer login`，或提供有效的
-`TG_SESSION_STRING`。使用 AI 的任务还需预先设置 `OPENAI_API_KEY` 或运行
+服务启动后，在控制台「账户」添加本地账户名称，用手机号、验证码和可选的两步验证密码登录，
+或导入 Kurigram Session String。仅在可信本机或 HTTPS 服务上提交凭据。可以检查登录状态、
+重新登录或退出登录（撤销该会话）。更换或退出会话前应停止使用它的任务。
+普通模式也可使用同一会话目录运行 `tg-signer login`。
+服务端不读取终端输入。使用 AI 的任务还需预先设置 `OPENAI_API_KEY` 或运行
 `tg-signer llm-config`。缺少配置或登录失效时，任务会报告错误。
-Telegram 授权失效会终止本轮执行，不会重放已执行的动作。使用 `--in-memory` 且没有显式
-提供会话字符串时，补登录后重新提交任务即可，服务会重新读取对应的 `.session_string` 文件。
+Telegram 授权失效会终止本轮执行，不会重放已执行的动作。
+
+- 普通模式仅将 Telegram 会话保存到 `<账户名>.session`。
+- `tg-signer --in-memory serve` 在当前服务进程中保留登录，重启后需重新登录。
+  单独执行 `tg-signer --in-memory login` 的授权不会传给其他命令或服务。
+  退出登录会移除共用该授权的所有账户别名。授权已失效时也可退出，网络错误时保留账户。
+- 可用 `--session-string` 或 `TG_SESSION_STRING` 显式提供授权。旧 `.session_string`
+  文件不再自动读取、写入或删除。已有会话字符串可在控制台导入。
+
+这些选项仅控制 Telegram 会话，配置、用户缓存和签到记录仍保存在工作目录。
 
 在控制台的“启动任务”窗口选择账户。普通模式列出会话目录中的 `.session` 文件，
-`--in-memory` 模式列出 `.session_string` 文件。默认账户会优先选中，文件存在不代表
+`--in-memory` 模式列出当前服务进程中的账户。默认账户会优先选中，文件存在不代表
 登录仍有效。启动服务时显式传入会话字符串会固定账户，此时 API 拒绝切换为其他账户。
 启动服务、打开任务弹窗和切换账户都不要求 Telegram 在线。控制台从本地缓存显示
 账户昵称、用户名、Folder 列表和上次更新时间。首次没有缓存时，点击“刷新”从 Telegram

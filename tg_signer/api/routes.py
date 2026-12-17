@@ -37,16 +37,20 @@ from tg_signer.task_manager import (
 
 from .schemas import (
     AccountListResponse,
+    AccountRequest,
     ConfigResponse,
     ConfigSummary,
     ConfigValidationResponse,
     FolderRefreshRequest,
     HealthResponse,
+    LoginVerification,
     LogResponse,
+    PhoneLoginRequest,
     RunOnceRequest,
     ScheduleMessagesRequest,
     SendDiceRequest,
     SendTextRequest,
+    SessionImportRequest,
     SignRecordResponse,
     TaskCreateRequest,
     TaskResponse,
@@ -108,13 +112,14 @@ def _chat_id(value: str):
 
 def _signer(request: Request, account: str | None, task_name: str = "api-action"):
     settings = _settings(request)
+    name = _account(account, settings)
     return UserSigner(
         task_name=task_name,
-        account=_account(account, settings),
+        account=name,
         proxy=settings.proxy,
         session_dir=settings.session_dir,
         workdir=settings.workdir,
-        session_string=settings.session_string,
+        session_string=request.app.state.runtime.session_for(name),
         in_memory=settings.in_memory,
         loop=asyncio.get_running_loop(),
         interactive=False,
@@ -125,7 +130,9 @@ async def _with_timeout(awaitable, timeout: float):
     try:
         return await asyncio.wait_for(awaitable, timeout=timeout)
     except LockUnavailableError as exc:
-        raise ApiError(409, "session_busy", "Telegram 会话正被其他进程使用") from exc
+        raise ApiError(
+            409, "session_busy", "Telegram 会话正在使用，请先停止相关任务"
+        ) from exc
     except asyncio.TimeoutError as exc:
         raise ApiError(504, "operation_timeout", "Telegram 操作执行超时") from exc
 
@@ -143,56 +150,133 @@ async def ready(request: Request, response: Response) -> HealthResponse:
     return HealthResponse(status="ok", version=__version__)
 
 
-def _account_cache(settings, name: str) -> AccountCache:
+def _account_cache(request: Request, name: str) -> AccountCache:
+    settings = _settings(request)
     return AccountCache(
         settings.workdir,
         settings.session_dir,
         name,
         settings.in_memory,
-        settings.session_string,
+        request.app.state.runtime.session_for(name),
     )
 
 
-def _account_names(settings) -> list[str]:
+def _account_names(request: Request) -> list[str]:
+    settings = _settings(request)
     if settings.session_string:
         return [_account(None, settings)]
-    return list_accounts(settings.session_dir, in_memory=settings.in_memory)
+    if settings.in_memory:
+        return sorted(request.app.state.runtime.sessions, key=str.casefold)
+    return list_accounts(settings.session_dir)
 
 
 @api_router.get("/accounts", response_model=AccountListResponse)
 async def accounts(request: Request):
     settings = _settings(request)
-    names = _account_names(settings)
+    names = _account_names(request)
     profiles = {
         name: profile
         for name in names
-        if (profile := _account_cache(settings, name).profile())
+        if (profile := _account_cache(request, name).profile())
     }
     return AccountListResponse(
         default_account=_account(None, settings),
         fixed=bool(settings.session_string),
+        in_memory=settings.in_memory or bool(settings.session_string),
         accounts=names,
         profiles=profiles,
     )
 
 
-def _folder_account(request: Request, account: str | None) -> str:
+def _existing_account(request: Request, account: str | None) -> str:
     settings = _settings(request)
     name = _account(account, settings)
-    if name not in _account_names(settings):
+    if name not in _account_names(request):
         raise ApiError(404, "account_not_found", "未找到对应会话，请先登录账户")
     return name
 
 
+def _require_mutable_account(request: Request):
+    if _settings(request).session_string:
+        raise ApiError(409, "fixed_account", "服务已绑定固定会话，无法更改账户")
+
+
+async def _account_operation(request: Request, operation):
+    try:
+        return await _with_timeout(operation, _settings(request).request_timeout)
+    except errors.FloodWait as exc:
+        raise ApiError(429, "flood_wait", f"请在 {exc.value} 秒后重试") from exc
+    except errors.PhoneNumberInvalid as exc:
+        raise ApiError(422, "invalid_phone", "请检查手机号和国际区号") from exc
+    except errors.PhoneCodeExpired as exc:
+        raise ApiError(410, "login_expired", "验证码已过期，请重新登录") from exc
+    except errors.Unauthorized as exc:
+        raise ApiError(409, "login_required", "会话已失效，请重新登录") from exc
+    except (errors.RPCError, OSError) as exc:
+        raise ApiError(
+            502, "account_error", "Telegram 账户操作失败，请稍后重试"
+        ) from exc
+
+
+@api_router.post("/accounts/login")
+async def login(request: Request, payload: PhoneLoginRequest | SessionImportRequest):
+    _require_mutable_account(request)
+    settings = _settings(request)
+    if not payload.replace and payload.account in _account_names(request):
+        raise ApiError(409, "account_exists", "该账户已存在，请选择重新登录")
+    worker = UserSigner(
+        account=payload.account,
+        workdir=settings.workdir,
+        session_dir=settings.session_dir,
+        proxy=settings.proxy,
+        in_memory=settings.in_memory,
+        interactive=False,
+        session_string=payload.session_string.get_secret_value()
+        if isinstance(payload, SessionImportRequest)
+        else None,
+        fresh_session=True,
+    )
+    phone = payload.phone if isinstance(payload, PhoneLoginRequest) else None
+    return await _account_operation(
+        request, request.app.state.logins.start(worker, payload.replace, phone)
+    )
+
+
+@api_router.post("/accounts/login/{login_id}")
+async def verify_login(request: Request, login_id: str, payload: LoginVerification):
+    return await _account_operation(
+        request,
+        request.app.state.logins.verify(login_id, payload.value.get_secret_value()),
+    )
+
+
+@api_router.delete("/accounts/login/{login_id}", status_code=204)
+async def cancel_login(request: Request, login_id: str):
+    await request.app.state.logins.cancel(login_id)
+
+
+@api_router.post("/accounts/check")
+async def check_account(request: Request, payload: AccountRequest):
+    worker = _signer(request, _existing_account(request, payload.account))
+    return await _account_operation(request, worker.check_account())
+
+
+@api_router.post("/accounts/logout", status_code=204)
+async def logout(request: Request, payload: AccountRequest):
+    _require_mutable_account(request)
+    worker = _signer(request, _existing_account(request, payload.account))
+    await _account_operation(request, request.app.state.logins.logout(worker))
+
+
 @api_router.get("/folders", response_model=FolderSnapshot)
 async def folders(request: Request, account: str | None = None):
-    name = _folder_account(request, account)
-    return _account_cache(_settings(request), name).read()
+    name = _existing_account(request, account)
+    return _account_cache(request, name).read()
 
 
 @api_router.post("/folders/refresh", response_model=FolderSnapshot)
 async def refresh_folders(request: Request, payload: FolderRefreshRequest):
-    name = _folder_account(request, payload.account)
+    name = _existing_account(request, payload.account)
     try:
         worker = _signer(request, name)
         _, snapshot = await _with_timeout(

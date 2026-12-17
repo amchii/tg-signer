@@ -11,6 +11,7 @@ const STATUS_LABELS = {
 const PAGE_META = {
   overview: ["概览", "OVERVIEW"],
   tasks: ["任务", "TASKS"],
+  accounts: ["账户", "ACCOUNTS"],
   configs: ["配置", "CONFIGS"],
   activity: ["运行信息", "RUNTIME"],
 };
@@ -146,6 +147,7 @@ async function api(path, options = {}) {
     const message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
     const error = new Error(message);
     error.status = response.status;
+    error.code = payload?.error?.code;
     throw error;
   }
   return response.status === 204 ? null : payload;
@@ -323,12 +325,14 @@ async function loadConfigNames(kind) {
 
 async function refreshOverview() {
   await checkHealth();
-  const [, signerConfigs, monitorConfigs, users] = await Promise.all([
+  const [, signerConfigs, monitorConfigs, users, accounts] = await Promise.all([
     loadTasks(false),
     loadConfigNames("signer"),
     loadConfigNames("monitor"),
     api("/api/v1/users"),
+    api("/api/v1/accounts"),
   ]);
+  $("#first-account").hidden = accounts.accounts.length > 0;
   state.users = users;
   $("#metric-configs").textContent = String(signerConfigs.length + monitorConfigs.length);
   $("#metric-users").textContent = String(users.length);
@@ -621,6 +625,7 @@ async function refreshPage() {
   try {
     if (state.page === "overview") await refreshOverview();
     if (state.page === "tasks") await refreshTasks();
+    if (state.page === "accounts") await refreshAccounts();
     if (state.page === "configs") await refreshConfigs();
     if (state.page === "activity") await refreshActivity();
     setUpdated();
@@ -750,6 +755,124 @@ async function loadFolders(refresh = false) {
 }
 
 
+async function refreshAccounts() {
+  const { accounts, fixed, in_memory: memory, default_account: defaultName, profiles } = await api("/api/v1/accounts");
+  $("#add-account").hidden = fixed;
+  $("#login-storage").textContent = memory
+    ? "内存模式下会话仅保留至服务退出，重启后需要重新登录。"
+    : "会话保存在服务端的 .session 文件中。";
+  $("#add-account").onclick = () => openLogin(accounts.includes(defaultName) ? "" : defaultName);
+  $("#accounts-note").textContent = fixed ? "服务已绑定固定会话。"
+    : memory ? "内存模式 · 服务重启后需要重新登录。可通过「添加账户」登录或导入会话。"
+    : accounts.length ? "列表显示本地会话。点击检查登录状态可连接 Telegram 验证授权。"
+      : "尚未登录。添加账户后，前往「配置」新建签到。";
+  replaceChildren($("#account-list"), accounts.map((account) => {
+    const profile = profiles[account];
+    const status = element("small", { role: "status" }, profile
+      ? [profile.name, profile.username && "@" + profile.username, profile.user_id].filter(Boolean).join(" · ")
+      : "尚未检查");
+    const action = (label, path, danger = false) => element("button", {
+      type: "button", className: "button button-small " + (danger ? "button-danger-text" : "button-secondary"),
+      async onClick(event) {
+        if (danger && !confirm(`确定退出 ${account} 并撤销此 Telegram 会话吗？`)) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          const result = await api("/api/v1/" + path, { method: "POST", body: { account } });
+          if (danger) return await refreshAccounts();
+          status.textContent = path === "accounts/check"
+            ? `已登录 · ${result.name} · ${result.user_id}`
+            : `已刷新 ${result.folders.length} 个 Folder`;
+        } catch (error) {
+          status.textContent = errorMessage(error);
+        } finally {
+          button.disabled = false;
+        }
+      },
+    }, label);
+    return element("div", { className: "account-row" },
+      element("div", {}, element("strong", {}, account + (account === defaultName ? "（默认）" : "")), status),
+      action("检查登录状态", "accounts/check"), action("刷新 Folder", "folders/refresh"),
+      fixed ? null : element("button", { type: "button", className: "text-button", onClick: () => openLogin(account, true) }, "重新登录"),
+      fixed ? null : action("退出登录", "accounts/logout", true));
+  }));
+}
+
+const loginDialog = $("#login-dialog");
+let loginId;
+
+function showLoginStep(step) {
+  const [label, type, placeholder, submit] = {
+    phone: ["手机号（含国际区号）", "tel", "+86…", "发送验证码"],
+    session_string: ["Session String", "password", "粘贴 Kurigram 会话字符串", "验证并导入"],
+    code: ["Telegram 验证码", "text", "输入收到的验证码", "验证"],
+    password: ["两步验证密码", "password", "输入 Telegram 两步验证密码", "登录"],
+  }[step];
+  $("#login-error").textContent = "";
+  $("#login-method-field").hidden = Boolean(loginId);
+  $("#login-account").readOnly = Boolean(loginId) || loginDialog.dataset.replace === "true";
+  $("#login-label").textContent = label;
+  Object.assign($("#login-value"), { value: "", type, placeholder });
+  $("#submit-login").textContent = submit;
+  $("#login-value").focus();
+}
+
+function openLogin(account, replace = false) {
+  $("#login-form").reset();
+  loginDialog.dataset.replace = replace;
+  $("#login-title").textContent = replace ? "重新登录" : "添加账户";
+  $("#login-account").value = account;
+  $("#login-note").textContent = replace ? "成功后会替换此名称下的本地会话。" : "自定义本地名称，供启动任务时选择。";
+  loginDialog.showModal();
+  showLoginStep("phone");
+  if (!account) $("#login-account").focus();
+}
+
+function cancelLogin() {
+  if (!$("#submit-login").disabled) loginDialog.close();
+}
+
+$("#login-method").onchange = (event) => showLoginStep(event.target.value);
+$("#cancel-login").onclick = $(".dialog-close", loginDialog).onclick = cancelLogin;
+loginDialog.oncancel = (event) => {
+  if ($("#submit-login").disabled) event.preventDefault();
+};
+loginDialog.onclose = () => {
+  $("#login-form").reset();
+  if (loginId) api(`/api/v1/accounts/login/${loginId}`, { method: "DELETE" }).catch((error) => toast(error.message, true));
+  loginId = null;
+};
+$("#login-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const account = $("#login-account").value.trim();
+  const value = $("#login-value").value;
+  const body = loginId ? { value } : {
+    account, replace: loginDialog.dataset.replace === "true", [$("#login-method").value]: value.trim(),
+  };
+  $("#submit-login").disabled = true;
+  $("#login-method").disabled = $("#login-account").disabled = $("#login-value").disabled = true;
+  $("#login-error").textContent = "";
+  try {
+    const result = await api("/api/v1/accounts/login" + (loginId ? "/" + loginId : ""), { method: "POST", body });
+    loginId = result.login_id;
+    if (loginId) return showLoginStep(result.step);
+    loginDialog.close();
+    toast(`${account} 已登录`);
+    await refreshAccounts();
+  } catch (error) {
+    if (loginId && error.code !== "invalid_login") {
+      loginId = null;
+      showLoginStep($("#login-method").value);
+    }
+    $("#login-value").value = "";
+    $("#login-error").textContent = errorMessage(error);
+  } finally {
+    $("#submit-login").disabled = false;
+    $("#login-method").disabled = $("#login-account").disabled = $("#login-value").disabled = false;
+    if (loginDialog.open) $("#login-value").focus();
+  }
+};
+
 async function loadAccounts() {
   const select = $("#task-account");
   select.disabled = true;
@@ -772,7 +895,7 @@ async function loadAccounts() {
     select.value = accounts.includes(defaultAccount) ? defaultAccount : "";
     select.disabled = fixed || !accounts.length;
     if (!accounts.length) {
-      $("#account-help").textContent = "请用 tg-signer login 登录，再重新打开此窗口。";
+      $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
     }
     loadFolders();
   } catch (error) {

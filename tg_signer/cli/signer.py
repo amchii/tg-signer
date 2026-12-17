@@ -175,7 +175,7 @@ def run_signers(tasks, num_of_dialogs, folder):
     "in_memory",
     default=False,
     is_flag=True,
-    help="是否将session存储在内存中，默认为False，存储在文件",
+    help="会话仅在当前进程内有效，不写入会话文件",
 )
 @click.pass_context
 def tg_signer(

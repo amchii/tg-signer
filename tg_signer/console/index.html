@@ -30,6 +30,10 @@
             任务
             <span class="nav-count" id="nav-task-count" hidden>0</span>
           </button>
+          <button class="nav-item" type="button" data-page="accounts">
+            <span class="nav-icon" aria-hidden="true">◎</span>
+            账户
+          </button>
           <button class="nav-item" type="button" data-page="configs">
             <span class="nav-icon" aria-hidden="true">⌘</span>
             配置
@@ -66,6 +70,10 @@
         </header>
 
         <section class="page is-active" id="page-overview" aria-labelledby="page-title">
+          <button class="quick-action panel" type="button" id="first-account" data-go-page="accounts" hidden>
+            <span class="quick-icon">→</span>
+            <span><strong>添加 Telegram 账户</strong><small>登录后即可选择签到对话并创建配置</small></span>
+          </button>
           <div class="hero-panel">
             <div>
               <p class="eyebrow eyebrow-light">IN-PROCESS AUTOMATION</p>
@@ -172,6 +180,17 @@
           </article>
         </section>
 
+        <section class="page" id="page-accounts" aria-labelledby="page-title">
+          <article class="panel">
+            <div class="panel-header">
+              <div><p class="eyebrow">TELEGRAM</p><h2>登录账户</h2></div>
+              <button class="button button-primary" type="button" id="add-account">添加账户</button>
+            </div>
+            <p class="toolbar-note" id="accounts-note"></p>
+            <div id="account-list"></div>
+          </article>
+        </section>
+
         <section class="page" id="page-configs" aria-labelledby="page-title">
           <div class="config-layout">
             <aside class="panel config-sidebar">
@@ -269,6 +288,39 @@
         <small>默认 Token 文件：&lt;workdir&gt;/api.token</small>
       </form>
     </div>
+
+    <dialog class="task-dialog" id="login-dialog" aria-labelledby="login-title">
+      <form id="login-form" autocomplete="off">
+        <div class="dialog-header">
+          <div><p class="eyebrow">TELEGRAM</p><h2 id="login-title">添加账户</h2></div>
+          <button class="dialog-close" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field">
+            <label for="login-account">账户名称</label>
+            <input id="login-account" required placeholder="本地会话名称，例如 daily">
+            <small id="login-note"></small>
+          </div>
+          <div class="field" id="login-method-field">
+            <label for="login-method">登录方式</label>
+            <select id="login-method">
+              <option value="phone">手机验证码</option>
+              <option value="session_string">导入 Session String</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="login-value" id="login-label"></label>
+            <input id="login-value" required autocomplete="off">
+            <small>仅在可信的本机或 HTTPS 服务上登录。<span id="login-storage"></span></small>
+          </div>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-secondary" type="button" id="cancel-login">取消</button>
+          <button class="button button-primary" id="submit-login"></button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog class="task-dialog" id="task-dialog" aria-labelledby="task-dialog-title">
       <form method="dialog" id="task-form">

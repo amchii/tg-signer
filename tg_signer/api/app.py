@@ -16,6 +16,7 @@ from tg_signer.locks import server_instance_lock
 from tg_signer.services import SignLog
 from tg_signer.task_manager import TaskManager, WorkerRuntime
 
+from .login import LoginManager
 from .routes import api_router, health_router
 from .security import ApiError, require_api_token, resolve_api_token
 
@@ -71,6 +72,8 @@ def create_app(settings: ApiSettings) -> FastAPI:
             app.state.api_token = token
             app.state.api_token_path = token_path
             app.state.task_manager = manager
+            app.state.runtime = runtime
+            app.state.logins = LoginManager(runtime)
             app.state.logs = {log.name: log for log in (sign_log, manager.task_log)}
             app.state.ready = True
             try:
@@ -78,6 +81,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
             finally:
                 app.state.ready = False
                 await manager.shutdown()
+                await app.state.logins.shutdown()
         finally:
             instance_lock.release()
 

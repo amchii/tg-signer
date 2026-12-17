@@ -85,7 +85,6 @@ def patch_client_methods(
     get_me=None,
     get_dialogs=None,
     get_folders=None,
-    save_session_string=None,
 ):
     async def fake_start(self):
         await asyncio.sleep(0)
@@ -105,19 +104,11 @@ def patch_client_methods(
     async def fake_get_folders(self):
         return []
 
-    async def fake_save_session_string(self):
-        await asyncio.sleep(0)
-
     monkeypatch.setattr(core.Client, "start", start or fake_start)
     monkeypatch.setattr(core.Client, "stop", stop or fake_stop)
     monkeypatch.setattr(core.Client, "get_me", get_me or fake_get_me)
     monkeypatch.setattr(core.Client, "get_dialogs", get_dialogs or fake_get_dialogs)
     monkeypatch.setattr(core.Client, "get_folders", get_folders or fake_get_folders)
-    monkeypatch.setattr(
-        core.Client,
-        "save_session_string",
-        save_session_string or fake_save_session_string,
-    )
 
 
 def setup_login_test(monkeypatch, core, dialogs):
@@ -364,7 +355,7 @@ async def test_login_bootstrap_is_shared_between_concurrent_workers(
     """同一账户的并发 worker 应只执行一次 get_me/get_dialogs 登录初始化。"""
     import tg_signer.core as core
 
-    calls = {"get_me": 0, "get_dialogs": 0, "save_session_string": 0}
+    calls = {"get_me": 0, "get_dialogs": 0}
 
     async def fake_get_me(self):
         calls["get_me"] += 1
@@ -384,16 +375,11 @@ async def test_login_bootstrap_is_shared_between_concurrent_workers(
         )
         yield make_dialog(chat=chat)
 
-    async def fake_save_session_string(self):
-        calls["save_session_string"] += 1
-        await asyncio.sleep(0)
-
     patch_client_methods(
         monkeypatch,
         core,
         get_me=fake_get_me,
         get_dialogs=fake_get_dialogs,
-        save_session_string=fake_save_session_string,
     )
 
     signer1 = signer_factory(task_name="task_a")
@@ -408,7 +394,6 @@ async def test_login_bootstrap_is_shared_between_concurrent_workers(
 
     assert calls["get_me"] == 1
     assert calls["get_dialogs"] == 1
-    assert calls["save_session_string"] == 1
     assert signer1.user.id == signer2.user.id == 123456
 
 

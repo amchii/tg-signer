@@ -98,7 +98,7 @@ def test_sign_results_and_records(settings, chats, outcome, succeeded):
         }
         assert bool(task["error"]) == (not succeeded)
         assert bool(client.get("/api/v1/sign-records").json()) == bool(succeeded)
-        assert (settings.session_dir / "my_account.session_string").is_file()
+        assert not (settings.session_dir / "my_account.session_string").exists()
 
 
 @pytest.mark.parametrize("warm_login", [True, False])
@@ -213,10 +213,10 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
 
 
 def test_task_error_hides_internal_details(settings, monkeypatch):
-    async def fail_export(_client):
+    async def fail_discovery(*args):
         raise OSError(f"{settings.session_dir}/secret.session_string test-credential")
 
-    monkeypatch.setattr(core.Client, "save_session_string", fail_export)
+    monkeypatch.setattr(core.UserSigner, "_discover_chats", fail_discovery)
     with TestClient(create_app(settings), headers=AUTH) as client:
         configure(client, CHAT)
         task = run_once(client)
@@ -257,7 +257,7 @@ def test_failed_rerun_keeps_last_success(settings):
         assert client.get("/api/v1/sign-records").json() == previous
 
 
-def test_in_memory_server_recovers_after_local_login(settings, telegram_server):
+def test_in_memory_server_recovers_after_console_login(settings, telegram_server):
     settings = replace(settings, session_string=None, in_memory=True)
     with TestClient(create_app(settings), headers=AUTH) as client:
         configure(client, CHAT)
@@ -265,9 +265,14 @@ def test_in_memory_server_recovers_after_local_login(settings, telegram_server):
         assert first["status"] == "failed"
         assert "tg-signer login" in first["error"]
         assert not telegram_server.started
-        settings.session_dir.mkdir(exist_ok=True)
-        session_file = settings.session_dir / "my_account.session_string"
-        session_file.write_text(telegram_server.session_string)
+        response = client.post(
+            "/api/v1/accounts/login",
+            json={
+                "account": settings.account,
+                "session_string": telegram_server.session_string,
+            },
+        )
+        assert response.json() == {"step": "done"}
         second = run_once(client)
         assert second["status"] == "completed", second["error"]
         assert second["result"]["succeeded"] == 1
@@ -275,12 +280,12 @@ def test_in_memory_server_recovers_after_local_login(settings, telegram_server):
 
 
 def test_api_exposes_only_task_events(settings, monkeypatch):
-    async def fail_export(_client):
+    async def fail_discovery(*args):
         raise OSError(
             f"{settings.session_dir}/test.session_string synthetic-error-marker"
         )
 
-    monkeypatch.setattr(core.Client, "save_session_string", fail_export)
+    monkeypatch.setattr(core.UserSigner, "_discover_chats", fail_discovery)
     settings.log_dir.mkdir()
     for name in ("tasks.log", "tg-signer.log", "error.log", "warn.log"):
         (settings.log_dir / name).write_text("synthetic-error-marker")
@@ -356,7 +361,7 @@ def test_session_revoked_during_action_is_reported(settings, telegram_server):
 
 
 @pytest.mark.parametrize(
-    ("in_memory", "names"), [(False, ["first", "shared"]), (True, ["second", "shared"])]
+    ("in_memory", "names"), [(False, ["first", "shared"]), (True, [])]
 )
 def test_accounts_respect_session_mode(settings, in_memory, names):
     settings = replace(
@@ -382,6 +387,7 @@ def test_accounts_respect_session_mode(settings, in_memory, names):
         assert listing.json() == {
             "default_account": "shared",
             "fixed": False,
+            "in_memory": in_memory,
             "accounts": names,
             "profiles": {},
         }
@@ -402,6 +408,7 @@ def test_fixed_session_lists_one_account_and_rejects_other_names(
         assert client.get("/api/v1/accounts").json() == {
             "default_account": "my_account",
             "fixed": True,
+            "in_memory": True,
             "accounts": ["my_account"],
             "profiles": {},
         }
@@ -586,31 +593,35 @@ def test_timeout_during_client_start_disconnects_before_releasing_lease(
         assert len(telegram_server.started) == len(telegram_server.stopped) == 2
 
 
-@pytest.mark.parametrize("content", [bytes([255]), b"invalid-session"])
-def test_bad_session_is_reported_without_reading_it_for_cache(
-    settings, telegram_server, content
-):
+def test_memory_login_is_process_local(settings, telegram_server):
     settings = replace(settings, session_string=None)
     settings.session_dir.mkdir()
-    (settings.session_dir / "my_account.session_string").write_bytes(content)
+    legacy = settings.session_dir / "my_account.session_string"
+    legacy.write_bytes(b"\xff")
     with TestClient(create_app(settings), headers=AUTH) as client:
-        assert client.get("/api/v1/folders").json() == {
-            "updated_at": None,
-            "folders": [],
-        }
-        assert not core._CLIENT_INSTANCES
-        response = client.post("/api/v1/folders/refresh", json={})
-        assert response.status_code == 409
-        assert "tg-signer login" in response.text
+        assert client.get("/api/v1/accounts").json()["accounts"] == []
+        response = client.post(
+            "/api/v1/accounts/login",
+            json={
+                "account": settings.account,
+                "session_string": telegram_server.session_string,
+            },
+        )
+        assert response.json() == {"step": "done"}
         configure(client, CHAT)
-        task = run_once(client)
-        assert task["status"] == "failed"
-        assert "tg-signer login" in task["error"]
-        log = client.get("/api/v1/logs/signer.log").text
-        assert "tg-signer login" in log
-        assert str(settings.session_dir) not in log and "invalid-session" not in log
-        assert not telegram_server.started
-        assert not SESSION_LEASES._states
+        assert run_once(client)["status"] == "completed"
+        assert not (settings.session_dir / "my_account.session").exists()
+        assert legacy.read_bytes() == b"\xff"
+        assert not any(
+            telegram_server.session_string.encode() in f.read_bytes()
+            for f in settings.workdir.rglob("*")
+            if f.is_file()
+        )
+
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/accounts").json()["accounts"] == []
+        assert run_once(client)["status"] == "failed"
+    assert not SESSION_LEASES._states
 
 
 def test_missing_folder_warning_visible_while_scheduled(settings, telegram_server):

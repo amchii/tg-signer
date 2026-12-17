@@ -86,9 +86,9 @@ def config_path(kind: ConfigKind, name: str, workdir: Path | str) -> Path:
     return _ensure_within(root / safe_name / "config.json", root)
 
 
-def list_accounts(session_dir: Path, *, in_memory: bool) -> list[str]:
+def list_accounts(session_dir: Path) -> list[str]:
     """只列出当前会话模式可用的文件名，不打开会话或验证登录。"""
-    suffix = ".session_string" if in_memory else ".session"
+    suffix = ".session"
     if not session_dir.is_dir():
         return []
     names = []
@@ -170,19 +170,15 @@ class AccountCache:
         if self.session_string:
             identity = f"fixed:{self.session_string}"
         else:
-            suffix = ".session_string" if self.in_memory else ".session"
-            path = self.session_dir.resolve() / (self.account + suffix)
-            identity = str(path)
+            identity = str(self.session_dir.resolve() / (self.account + ".session"))
         key = hashlib.sha256(identity.encode()).hexdigest()
         return self.workdir / "users" / ".accounts" / f"{key}.json"
 
     def _revision(self) -> str:
         if self.session_string:
             return "fixed"
-        suffix = ".session_string" if self.in_memory else ".session"
-        stat = (self.session_dir / (self.account + suffix)).stat()
-        # SQLite 正常写入会改变 mtime，只有会话字符串需要按修改时间失效。
-        return f"{stat.st_ino}:{stat.st_mtime_ns if self.in_memory else 0}"
+        stat = (self.session_dir / (self.account + ".session")).stat()
+        return f"{stat.st_ino}:0"
 
     def profile(self) -> AccountProfile | None:
         try:
@@ -194,6 +190,8 @@ class AccountCache:
         return None
 
     def bind(self, profile: AccountProfile) -> None:
+        if self.in_memory and not self.session_string:
+            return
         _atomic_json_write(
             self.profile_path,
             {"profile": profile.model_dump(), "revision": self._revision()},
