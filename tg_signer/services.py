@@ -10,7 +10,12 @@ from typing import Any, Iterable, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from tg_signer.config import BaseJSONConfig, MonitorConfig, SignConfigV3
+from tg_signer.config import (
+    BaseJSONConfig,
+    MonitorConfig,
+    SignConfigV3,
+    parse_sign_schedule,
+)
 from tg_signer.sign_record_store import SignRecordStore
 
 ConfigKind = Literal["signer", "monitor"]
@@ -270,7 +275,10 @@ def validate_config(
     loaded = cfg_cls.load(data)
     if loaded is None:
         raise ValueError("配置校验失败")
-    return loaded[0]
+    config = loaded[0]
+    if isinstance(config, SignConfigV3):
+        parse_sign_schedule(config.sign_at)
+    return config
 
 
 def save_config(

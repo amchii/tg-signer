@@ -1531,3 +1531,64 @@ tbody tr:last-child td {
 #chat-list option { padding: 7px; border-radius: 4px; }
 #chat-list option:checked { background: var(--green); color: white; }
 .editor-header { flex-wrap: wrap; }
+
+#signer-form, .signer-chats, .signer-chat, .action-list {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 16px;
+}
+
+#signer-form { padding: 20px; }
+.schedule-fields, .chat-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 12px;
+}
+
+.signer-chat {
+  padding: 16px;
+  background: #f3f4ed;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.signer-row, .editor-footer, .editor-footer > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.signer-row strong { margin-right: auto; font-size: 14px; }
+.signer-row button:disabled { opacity: .4; }
+.signer-chat > .text-button { justify-self: start; }
+.action-list { gap: 10px; }
+.action-row {
+  grid-template-columns: minmax(148px, 1fr) minmax(120px, 1.5fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.action-row textarea {
+  min-width: 0;
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  font: inherit;
+  resize: vertical;
+}
+
+#signer-form input, #signer-form select, #signer-form textarea { font-size: 14px; }
+.editor-footer > div { margin-left: auto; }
+@media (max-width: 1120px) {
+  .action-row { grid-template-columns: 1fr 1fr; }
+  .action-row .signer-row { grid-column: 1 / -1; justify-content: flex-end; }
+}
+
+@media (max-width: 540px) {
+  .action-row { grid-template-columns: 1fr; }
+  #signer-form { padding: 12px; }
+  .editor-footer > div { gap: 6px; }
+}

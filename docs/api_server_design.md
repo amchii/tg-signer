@@ -115,7 +115,9 @@ Console 第一版包括：
 
 - Server 概览和近期任务。
 - 一次性签到以及 signer、monitor、automation 持久任务的启动和停止。
-- Signer/Monitor JSON 配置的查看、校验、保存和删除。
+- 账户的手机验证登录、会话导入、授权检查、重新登录和登出。
+- Signer 表单与 JSON 共享同一份草稿，支持选择对话与话题、编排动作和设置时间。
+  通过现有配置接口校验、保存，再在启动对话框确认账户与 Folder。Monitor 保留 JSON 编辑。
 - 账户选择、按账户查询 Telegram Folder、签到记录、用户缓存、签到进度和任务状态日志。
 
 Automation 支持 JSON/YAML 和自定义 handler，因此配置编辑仍由现有 CLI 管理；
@@ -395,6 +397,8 @@ POST   /api/v1/configs/{kind}/{name}/validate
 
 如果对应 `(kind, task_name)` 当前正在运行，`PUT` 和 `DELETE` 返回
 `409 Conflict`。第一阶段不做配置热更新；配置变更只对下一次任务启动生效。
+控制台先展示当前类型的配置列表，再加载选中的配置。单份配置加载失败时清空编辑区，
+保留列表，用户仍可打开其他配置或新建配置。
 
 ### 8.3 账户、Folder、用户、记录和日志
 

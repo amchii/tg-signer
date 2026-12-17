@@ -85,6 +85,19 @@ def test_console_and_static_assets_are_served_without_api_token(api_client):
     assert "text/css" in stylesheet.headers["content-type"]
 
 
+def test_signer_schedule_validation(api_client):
+    path = "/api/v1/configs/signer/daily"
+    payload = signer_payload()
+    payload["sign_at"] = "invalid"
+    for response in (
+        api_client.post(path + "/validate", headers=AUTH, json=payload),
+        api_client.put(path, headers=AUTH, json=payload),
+    ):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "invalid_schedule"
+    assert api_client.get(path, headers=AUTH).status_code == 404
+
+
 def test_config_crud_and_validation(api_client):
     created = api_client.put(
         "/api/v1/configs/signer/daily",

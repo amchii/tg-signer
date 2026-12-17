@@ -135,7 +135,7 @@
               </button>
               <button class="quick-action" type="button" data-go-page="configs">
                 <span class="quick-icon">02</span>
-                <span><strong>编辑配置</strong><small>校验并保存 JSON 配置</small></span>
+                <span><strong>编辑配置</strong><small>设置签到时间、对话和动作</small></span>
                 <span aria-hidden="true">→</span>
               </button>
               <button class="quick-action" type="button" id="quick-sign-log">
@@ -209,15 +209,24 @@
               <p class="config-note">Automation 配置支持 JSON/YAML，请继续通过 CLI 管理；任务可在控制台启动。</p>
             </aside>
 
+            <div class="panel empty-state" id="config-load-error" role="alert" hidden>
+              <strong></strong>
+              <span></span>
+              <span>可选择其他配置或点击“新建”。</span>
+            </div>
             <article class="panel editor-panel">
               <div class="editor-header">
                 <div class="field field-name">
                   <label for="config-name">配置名称</label>
                   <input id="config-name" type="text" autocomplete="off" placeholder="例如 daily">
                 </div>
-                <button type="button" class="button button-secondary button-small" id="add-chat">选择对话</button>
+                <div class="segmented" id="editor-mode" aria-label="编辑方式">
+                  <button type="button" id="form-mode">表单</button>
+                  <button type="button" id="json-mode">JSON</button>
+                </div>
                 <span class="dirty-indicator" id="dirty-indicator" hidden>有未保存修改</span>
               </div>
+              <div id="signer-form" hidden></div>
               <div class="editor-wrap">
                 <div class="editor-gutter" aria-hidden="true" id="editor-gutter">1</div>
                 <textarea id="config-editor" spellcheck="false" aria-label="JSON 配置内容" placeholder="选择配置，或新建一个配置"></textarea>
@@ -227,6 +236,8 @@
                 <div>
                   <button class="button button-danger-text" id="delete-config" type="button" disabled>删除</button>
                   <button class="button button-secondary" id="validate-config" type="button">校验</button>
+                  <button class="button button-secondary" id="run-config" type="button">执行一次</button>
+                  <button class="button button-secondary" id="start-config" type="button">启动任务</button>
                   <button class="button button-primary" id="save-config" type="button">保存配置</button>
                 </div>
               </div>

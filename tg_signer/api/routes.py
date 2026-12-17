@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from croniter import CroniterBadCronError
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from pyrogram import errors
 from pyrogram.types import Object
@@ -89,6 +90,8 @@ def _task_response(task: ManagedTask) -> TaskResponse:
 
 
 def _service_error(exc: Exception) -> ApiError:
+    if isinstance(exc, CroniterBadCronError):
+        return ApiError(422, "invalid_schedule", "请检查签到时间或 Cron 表达式")
     if isinstance(exc, FileNotFoundError):
         return ApiError(404, "not_found", "请求的资源不存在")
     if isinstance(exc, (ValueError, TypeError, json.JSONDecodeError)):

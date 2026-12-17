@@ -251,9 +251,16 @@ After startup, open the built-in console at:
 http://127.0.0.1:8080/console/
 ```
 
-The console uses the same API token. It can start and stop tasks, submit one-shot
-check-ins, edit Signer/Monitor JSON configurations, and display sign records, user
-cache data, and logs. The token is kept only in the current browser tab's
+For your first check-in, connect with the same API token, sign in under Accounts
+and open Configs → Signer. Create a named configuration, choose a daily time or
+cron expression, select a chat and enter the message. Each chat can have a topic,
+deletion delay, action interval and an ordered list of actions. Save, choose a
+one-shot run or a persistent task, then confirm the account, configuration and
+folder. **One-shot runs send real messages.** You can switch between the form and
+JSON for Signer. Monitor configuration uses JSON.
+
+The console also lets you stop tasks and view check-in records, cached user data
+and logs. The token is kept only in the current browser tab's
 `sessionStorage`. Automation configuration remains CLI-managed, while existing
 automation tasks can be started from the console by entering their configuration
 name. The console is shipped as static assets and requires no Node.js runtime or

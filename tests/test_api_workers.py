@@ -423,6 +423,50 @@ def test_fixed_session_lists_one_account_and_rejects_other_names(
         assert not telegram_server.started
 
 
+@pytest.mark.parametrize("memory", [False, True])
+def test_first_check_in_from_empty_console(settings, telegram_server, memory):
+    settings = replace(settings, session_string=None, in_memory=memory)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/accounts").json()["accounts"] == []
+        assert client.post(
+            "/api/v1/accounts/login",
+            json={"account": "alice", "session_string": telegram_server.session_string},
+        ).json() == {"step": "done"}
+        chat = client.post("/api/v1/chats/refresh", json={"account": "alice"}).json()[0]
+        assert client.get("/api/v1/chats?account=alice").json()["chats"] == [chat]
+        topic = client.get(
+            "/api/v1/actions/topics", params={"account": "alice", "chat_id": chat["id"]}
+        ).json()["topics"][0]
+        config = {
+            "sign_at": "08:30",
+            "sign_interval": 0,
+            "chats": [
+                {
+                    "chat_id": chat["id"],
+                    "message_thread_id": topic["id"],
+                    "actions": [{"action": 1, "text": "checkin"}],
+                    "action_interval": 0,
+                }
+            ],
+        }
+        path = "/api/v1/configs/signer/daily"
+        assert client.post(path + "/validate", json=config).status_code == 200
+        assert client.put(path, json=config).status_code == 200
+        task = run_once(client, account="alice")
+        assert task["result"]["outcome"] == "success"
+        sent = [
+            q
+            for q in telegram_server.queries
+            if isinstance(q, raw.functions.messages.SendMessage)
+        ]
+        assert len(sent) == 1
+        assert not (settings.session_dir / "alice.session_string").exists()
+        assert (settings.session_dir / "alice.session").exists() == (not memory)
+        assert sent[0].message == "checkin"
+        assert sent[0].reply_to.reply_to_msg_id == topic["id"]
+        assert client.get("/api/v1/sign-records").json()
+
+
 def assert_discovered_topic(client, telegram_server):
     # 断开后，私有论坛不能靠 access_hash=0 重新解析。
     before = len(telegram_server.queries)

@@ -1,3 +1,4 @@
+import { newChat, renderSignerForm } from "./signer-form.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
 
 const ACTIVE_STATUSES = new Set(["starting", "running", "stopping"]);
@@ -38,6 +39,7 @@ const state = {
   configKind: "signer",
   selectedConfig: null,
   discovery: null,
+  signerMode: "form",
   originalConfigText: "",
   records: [],
   users: [],
@@ -140,6 +142,7 @@ async function api(path, options = {}) {
     throw new Error(`无法连接 API Server：${errorMessage(error)}`);
   }
 
+  if (response.status === 204) return null;
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json") ? await response.json() : null;
   if (response.status === 401) {
@@ -153,7 +156,7 @@ async function api(path, options = {}) {
     error.code = payload?.error?.code;
     throw error;
   }
-  return response.status === 204 ? null : payload;
+  return payload;
 }
 
 async function checkHealth() {
@@ -348,7 +351,6 @@ async function refreshTasks() {
 }
 
 function renderConfigList() {
-  $("#add-chat").hidden = state.configKind !== "signer";
   const entries = state.configs[state.configKind];
   const buttons = entries.map((entry) =>
     element(
@@ -356,7 +358,7 @@ function renderConfigList() {
       {
         className: `config-item${state.selectedConfig === entry.name ? " is-active" : ""}`,
         type: "button",
-        onClick: () => selectConfig(entry.name),
+        onClick: () => refreshConfigs(entry.name),
       },
       element("span", {}, entry.name),
       element("span", {}, state.configKind.toUpperCase()),
@@ -374,13 +376,13 @@ function updateEditorGutter() {
 }
 
 function updateDirtyState() {
-  const dirty = $("#config-editor").value !== state.originalConfigText;
+  const dirty = hasUnsavedConfigChanges();
   $("#dirty-indicator").hidden = !dirty;
   updateEditorGutter();
 }
 
 function hasUnsavedConfigChanges() {
-  return $("#config-editor").value !== state.originalConfigText;
+  return $("#config-editor").value !== state.originalConfigText || (!state.selectedConfig && Boolean($("#config-name").value));
 }
 
 function confirmDiscardConfigChanges() {
@@ -389,13 +391,27 @@ function confirmDiscardConfigChanges() {
 }
 
 function markConfigChangesDiscarded() {
+  if (!state.selectedConfig) $("#config-name").value = "";
   state.originalConfigText = $("#config-editor").value;
   updateDirtyState();
 }
 
-async function selectConfig(name, confirmDiscard = true) {
-  if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
+async function refreshConfigs(name = null) {
+  if (name && !confirmDiscardConfigChanges()) return;
+  const layout = $(".config-layout");
+  const errorPanel = $("#config-load-error");
+  layout.inert = true;
+  $("#config-name").disabled = true;
+  errorPanel.hidden = true;
+  $(".editor-panel").hidden = true;
   try {
+    if (!name) {
+      $("#config-list").replaceChildren();
+      const entries = await loadConfigNames(state.configKind);
+      if (!entries.length) return newConfig(false);
+      renderConfigList();
+      name = entries.find((entry) => entry.name === state.selectedConfig)?.name ?? entries[0].name;
+    }
     const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`);
     state.discovery = null;
     state.selectedConfig = name;
@@ -406,24 +422,22 @@ async function selectConfig(name, confirmDiscard = true) {
     state.originalConfigText = text;
     $("#delete-config").disabled = false;
     $("#config-status").textContent = entry.updated_from_old ? "已迁移为当前配置格式" : "配置已加载";
-    updateDirtyState();
+    showEditor();
     renderConfigList();
-    return true;
   } catch (error) {
-    toast(errorMessage(error), true);
-    return false;
-  }
-}
-
-async function refreshConfigs() {
-  await loadConfigNames(state.configKind);
-  renderConfigList();
-  if (state.selectedConfig && state.configs[state.configKind].some((entry) => entry.name === state.selectedConfig)) {
-    await selectConfig(state.selectedConfig, false);
-  } else if (state.configs[state.configKind].length) {
-    await selectConfig(state.configs[state.configKind][0].name, false);
-  } else {
-    newConfig(false);
+    state.selectedConfig = null;
+    state.discovery = null;
+    state.originalConfigText = "";
+    $("#config-name").value = "";
+    $("#config-editor").value = "";
+    $("#signer-form").replaceChildren();
+    if (name) renderConfigList();
+    $("strong", errorPanel).textContent = name ? `无法加载配置「${name}」` : "无法加载配置列表";
+    $("span", errorPanel).textContent = errorMessage(error);
+    errorPanel.hidden = false;
+  } finally {
+    layout.inert = false;
+    $("#config-name").disabled = false;
   }
 }
 
@@ -435,10 +449,10 @@ function newConfig(confirmDiscard = true) {
   $("#config-name").readOnly = false;
   const text = `${JSON.stringify(CONFIG_TEMPLATES[state.configKind], null, 2)}\n`;
   $("#config-editor").value = text;
-  state.originalConfigText = "";
+  state.originalConfigText = text;
   $("#delete-config").disabled = true;
   $("#config-status").textContent = "新配置尚未保存";
-  updateDirtyState();
+  showEditor();
   renderConfigList();
   $("#config-name").focus();
   return true;
@@ -456,10 +470,45 @@ function parseConfigEditor() {
   }
 }
 
+function writeDraft(config) {
+  $("#config-editor").value = JSON.stringify(config, null, 2) + "\n";
+  updateDirtyState();
+}
+
+function showEditor(mode = state.signerMode) {
+  const signer = state.configKind === "signer";
+  const visual = signer && mode === "form";
+  if (visual) {
+    const config = parseConfigEditor();
+    if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
+      throw new Error("请检查 JSON 中的 chats 和 actions 列表");
+    }
+    renderSignerForm($("#signer-form"), config, { element, changed: writeDraft, pick: addChat });
+  }
+  if (signer) state.signerMode = mode;
+  $("#config-load-error").hidden = true;
+  $(".editor-panel").hidden = false;
+  $("#editor-mode").hidden = $("#run-config").hidden = $("#start-config").hidden = !signer;
+  $("#form-mode").classList.toggle("is-active", visual);
+  $("#json-mode").classList.toggle("is-active", !visual);
+  $("#signer-form").hidden = !visual;
+  $(".editor-wrap").hidden = visual;
+  updateDirtyState();
+}
+
 async function validateCurrentConfig() {
   const name = $("#config-name").value.trim();
   if (!name) throw new Error("请输入配置名称");
   const payload = parseConfigEditor();
+  if (!$("#signer-form").hidden) {
+    if (!payload.chats.length) throw new Error("请至少添加一个签到对话");
+    if (payload.chats.some((chat) => !chat.actions.length)) throw new Error("请为每个对话添加签到动作");
+    const invalid = $("#signer-form :invalid");
+    if (invalid) {
+      invalid.reportValidity();
+      throw new Error("请检查" + invalid.getAttribute("aria-label"));
+    }
+  }
   await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}/validate`, {
     method: "POST",
     body: payload,
@@ -471,6 +520,8 @@ async function validateCurrentConfig() {
 async function saveCurrentConfig() {
   try {
     const { name, payload } = await validateCurrentConfig();
+    if (!state.selectedConfig && state.configs[state.configKind].some((entry) => entry.name === name)
+      && !confirm(`已存在配置 ${name}，确定覆盖吗？`)) return;
     const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`, {
       method: "PUT",
       body: payload,
@@ -482,10 +533,11 @@ async function saveCurrentConfig() {
     $("#config-name").readOnly = true;
     $("#delete-config").disabled = false;
     $("#config-status").textContent = "配置已保存";
-    updateDirtyState();
+    showEditor();
     await loadConfigNames(state.configKind);
     renderConfigList();
     toast(`配置 ${name} 已保存`);
+    return name;
   } catch (error) {
     $("#config-status").textContent = errorMessage(error);
     toast(errorMessage(error), true);
@@ -712,13 +764,13 @@ function syncDialogCount() {
   $("#folder-warning").hidden = !invalid;
 }
 
-async function loadFolders(refresh = false) {
+async function loadFolders(refresh = false, preferred = "") {
   const requestId = ++folderRequest;
   const account = $("#task-account").value;
   const select = $("#task-folder");
   const hint = $("#folder-help");
   const button = $("#reload-folders");
-  const previous = refresh ? select.value : "";
+  const previous = refresh ? select.value : preferred;
   if (!refresh) {
     replaceChildren(select, [recentOption()]);
     syncDialogCount();
@@ -907,22 +959,24 @@ function populateAccounts(select, { accounts, fixed, default_account: defaultAcc
 
 const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
 
-async function addChat() {
+async function addChat(index) {
   try {
     const config = parseConfigEditor();
-    if (!Array.isArray(config.chats)) throw new Error("请检查签到配置的 chats 列表");
     await pickChat(state.discovery?.account, (target, discovery) => {
       state.discovery = discovery;
-      config.chats.push({ ...target, actions: [{ action: 1, text: "" }], action_interval: 1 });
-      $("#config-editor").value = JSON.stringify(config, null, 2) + "\n";
-      updateDirtyState();
+      if (index === undefined) config.chats.push(newChat(target));
+      else Object.assign(config.chats[index], target);
+      writeDraft(config);
+      showEditor();
+      const cards = $$(".signer-chat");
+      cards[index ?? cards.length - 1].scrollIntoView({ block: "nearest" });
     });
   } catch (error) {
     toast(error.message, true);
   }
 }
 
-async function loadAccounts() {
+async function loadAccounts(discovery) {
   const select = $("#task-account");
   select.disabled = true;
   replaceChildren(select, [element("option", { value: "" }, "正在读取账户…")]);
@@ -931,10 +985,11 @@ async function loadAccounts() {
   try {
     const data = await api("/api/v1/accounts");
     populateAccounts(select, data);
+    if (discovery && data.accounts.includes(discovery.account)) select.value = discovery.account;
     if (!data.accounts.length) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
     }
-    loadFolders();
+    await loadFolders(false, discovery?.folder);
   } catch (error) {
     replaceChildren(select, [element("option", { value: "" }, "账户加载失败")]);
     $("#account-help").textContent = error.status === 404
@@ -943,16 +998,26 @@ async function loadAccounts() {
   }
 }
 
-async function openTaskDialog(oneShot = false) {
+async function launchConfig(oneShot) {
+  let name = state.selectedConfig;
+  if (!name || hasUnsavedConfigChanges()) {
+    if (!confirm("启动前需要保存当前配置，保存并继续吗？")) return;
+    name = await saveCurrentConfig();
+  }
+  if (name) await openTaskDialog(oneShot, name, state.discovery);
+}
+
+async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   $("#task-form").reset();
   $("#task-mode").value = oneShot ? "one_shot" : "persistent";
   $("#task-form-error").textContent = "";
   try {
-    await Promise.all([loadAccounts(), loadConfigNames("signer"), loadConfigNames("monitor")]);
+    await Promise.all([loadAccounts(discovery), loadConfigNames("signer"), loadConfigNames("monitor")]);
   } catch (error) {
     toast(errorMessage(error), true);
   }
   updateTaskForm();
+  $("#task-name").value = name;
   $("#task-dialog").showModal();
 }
 
@@ -1046,7 +1111,13 @@ function bindEvents() {
     $$("#task-filter button").forEach((item) => item.classList.toggle("is-active", item === button));
     renderTaskTable();
   });
-  $("#add-chat").addEventListener("click", addChat);
+  $("#config-name").addEventListener("input", updateDirtyState);
+  $("#form-mode").onclick = () => {
+    try { showEditor("form"); } catch (error) { toast(error.message, true); }
+  };
+  $("#json-mode").onclick = () => showEditor("json");
+  $("#run-config").onclick = () => launchConfig(true);
+  $("#start-config").onclick = () => launchConfig(false);
   $("#new-config").addEventListener("click", () => newConfig());
   $("#config-kind").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-kind]");

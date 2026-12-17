@@ -14,7 +14,6 @@ from contextlib import asynccontextmanager, closing, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from datetime import time as dt_time
 from itertools import count
 from traceback import format_tb
 from typing import (
@@ -67,6 +66,7 @@ from tg_signer.config import (
     SupportAction,
     UDPForward,
     parse_chat_id_or_username,
+    parse_sign_schedule,
 )
 
 from ._kurigram import SafeGetForumTopics
@@ -1490,27 +1490,12 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             print_to_user(OPENAI_USE_PROMPT)
         return config
 
-    def _validate_sign_at(
-        self,
-        sign_at_str: str,
-    ) -> Optional[str]:
-        sign_at_str = sign_at_str.replace("：", ":").strip()
-
+    def _validate_sign_at(self, sign_at_str: str) -> Optional[str]:
         try:
-            sign_at = dt_time.fromisoformat(sign_at_str)
-            crontab_expr = self._time_to_crontab(sign_at)
-        except ValueError:
-            try:
-                croniter(sign_at_str)
-                crontab_expr = sign_at_str
-            except CroniterBadCronError:
-                self.log(f"时间格式错误: {sign_at_str}", level="error")
-                return None
-        return crontab_expr
-
-    @staticmethod
-    def _time_to_crontab(sign_at: dt_time) -> str:
-        return f"{sign_at.minute} {sign_at.hour} * * *"
+            return parse_sign_schedule(sign_at_str)
+        except CroniterBadCronError:
+            self.log(f"时间格式错误: {sign_at_str}", level="error")
+            return None
 
     def load_sign_record(self):
         user_id = str(self.user.id)

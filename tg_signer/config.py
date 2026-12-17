@@ -14,6 +14,7 @@ from typing import (
     Union,
 )
 
+from croniter import croniter
 from pydantic import (
     AnyHttpUrl,
     BaseModel,
@@ -358,6 +359,17 @@ class SignChatV3(BaseJSONConfig):
             SupportAction.REPLY_BY_CALCULATION_PROBLEM,
         }
         return any(action.action in ai_actions for action in self.actions)
+
+
+def parse_sign_schedule(value: str) -> str:
+    """CLI 和控制台共用签到时间解析，配置仍保留原始表示。"""
+    value = value.replace("：", ":").strip()
+    try:
+        at = time.fromisoformat(value)
+    except ValueError:
+        croniter(value)
+        return value
+    return f"{at.minute} {at.hour} * * *"
 
 
 class SignConfigV3(BaseJSONConfig):

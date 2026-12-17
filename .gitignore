@@ -117,6 +117,7 @@ _test*.json
 # pyrogram
 *.session
 *.session-journal
+.tg-signer-locks/
 
 .signer
 *.session_string
