@@ -1470,18 +1470,64 @@ tbody tr:last-child td {
   border-top: 1px solid var(--line);
 }
 
-.account-row > div {
+.account-identity {
   flex: 1 1 180px;
+  padding: 0;
+  text-align: left;
+  color: var(--green);
+  background: none;
+  border: 0;
   overflow-wrap: anywhere;
 }
 
-.account-row small {
+.account-identity:hover strong {
+  text-decoration: underline;
+}
+
+.account-row small,
+#recent-chats-list small {
   display: block;
   margin-top: 5px;
   color: var(--ink-soft);
+}
+
+#recent-chats-dialog { overflow-wrap: anywhere; }
+#recent-chats-dialog .dialog-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+#recent-chats-list {
+  height: min(50vh, 440px);
+  padding: 0;
+  margin: 0;
+  overflow: auto;
+}
+
+#recent-chats-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+#recent-chats-list span {
+  flex: none;
+  padding: 4px 9px;
+  font-size: 11px;
+  color: var(--green);
+  background: #e9f0e9;
+  border-radius: 999px;
 }
 
 #first-account { margin-bottom: 16px; }
 
 [hidden] { display: none !important; }
 #page-accounts .panel { padding: 22px; }
+
+#chat-list { padding: 5px; }
+#chat-list option { padding: 7px; border-radius: 4px; }
+#chat-list option:checked { background: var(--green); color: white; }
+.editor-header { flex-wrap: wrap; }

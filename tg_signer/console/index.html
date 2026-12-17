@@ -215,6 +215,7 @@
                   <label for="config-name">配置名称</label>
                   <input id="config-name" type="text" autocomplete="off" placeholder="例如 daily">
                 </div>
+                <button type="button" class="button button-secondary button-small" id="add-chat">选择对话</button>
                 <span class="dirty-indicator" id="dirty-indicator" hidden>有未保存修改</span>
               </div>
               <div class="editor-wrap">
@@ -288,6 +289,65 @@
         <small>默认 Token 文件：&lt;workdir&gt;/api.token</small>
       </form>
     </div>
+
+    <dialog class="task-dialog" id="recent-chats-dialog" aria-labelledby="recent-chats-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">RECENT CHATS</p>
+          <h2 id="recent-chats-title">最近对话</h2>
+        </div>
+        <button class="dialog-close" type="button" aria-label="关闭最近对话">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="recent-chats-search">搜索最近对话</label>
+          <div class="folder-controls">
+            <input id="recent-chats-search" type="search" autocomplete="off" placeholder="名称、用户名或 ID" autofocus>
+            <button class="button button-secondary" id="recent-chats-refresh" type="button">刷新</button>
+          </div>
+        </div>
+        <span id="recent-chats-status" class="toolbar-note" role="status"></span>
+        <ul id="recent-chats-list" aria-label="最近对话列表"></ul>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="chat-dialog" aria-labelledby="chat-title">
+      <div class="dialog-header">
+        <div><p class="eyebrow">TELEGRAM</p><h2 id="chat-title">选择签到对话</h2></div>
+        <button class="dialog-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="chat-account">账户</label>
+          <select id="chat-account"></select>
+        </div>
+        <div class="field">
+          <label for="chat-source">对话来源</label>
+          <div class="folder-controls">
+            <select id="chat-source"></select>
+            <button class="button button-secondary" id="refresh-chat-folders" type="button">刷新 Folder</button>
+          </div>
+          <small>选择最近对话或 Folder 时从 Telegram 获取。Folder 仅包含手动添加或置顶的对话。</small>
+        </div>
+        <div class="field">
+          <label for="chat-search">搜索对话</label>
+          <div class="folder-controls">
+            <input id="chat-search" type="search" placeholder="名称、用户名或 ID" autocomplete="off">
+            <button class="button button-secondary" id="refresh-chats" type="button">刷新对话</button>
+          </div>
+          <select id="chat-list" size="5" aria-label="对话列表"></select>
+          <small id="chat-status" role="status"></small>
+        </div>
+        <div class="field" id="topic-field" hidden>
+          <label for="chat-topic">论坛话题（可选）</label>
+          <select id="chat-topic"></select>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-secondary" type="button" id="cancel-chat">取消</button>
+        <button class="button button-primary" type="button" id="choose-chat" disabled>添加对话</button>
+      </div>
+    </dialog>
 
     <dialog class="task-dialog" id="login-dialog" aria-labelledby="login-title">
       <form id="login-form" autocomplete="off">

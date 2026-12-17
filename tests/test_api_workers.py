@@ -4,6 +4,8 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -421,6 +423,70 @@ def test_fixed_session_lists_one_account_and_rejects_other_names(
         assert not telegram_server.started
 
 
+def assert_discovered_topic(client, telegram_server):
+    # 断开后，私有论坛不能靠 access_hash=0 重新解析。
+    before = len(telegram_server.queries)
+    with patch.dict(
+        telegram_server.responses,
+        {raw.functions.channels.GetChannels: errors.ChannelInvalid()},
+    ):
+        response = client.get(f"/api/v1/actions/topics?chat_id={CHAT}")
+    assert response.status_code == 200
+    topics = response.json()["topics"]
+    assert topics[0]["id"] == 7 and topics[0]["name"] == "Check-in"
+    queries = telegram_server.queries[before:]
+    request = next(
+        q for q in queries if isinstance(q, raw.functions.messages.GetForumTopics)
+    )
+    assert request.peer.access_hash == telegram_server.channel.access_hash
+    assert not any(isinstance(q, raw.functions.messages.GetDialogs) for q in queries)
+
+
+def test_refresh_chats_and_select_topic(settings, telegram_server):
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/v1/chats").status_code == 401
+        assert client.post("/api/v1/chats/refresh", json={}).status_code == 401
+        client.headers.update(AUTH)
+        assert client.get("/api/v1/chats").json() == {"updated_at": None, "chats": []}
+        assert not telegram_server.started
+        for _ in range(2):
+            response = client.post("/api/v1/chats/refresh", json={"num_of_dialogs": 1})
+            chats = response.json()
+            assert chats[0]["id"] == CHAT
+            assert chats[0]["is_forum"] is True
+            assert client.get("/api/v1/users/123456/chats").json() == chats
+        assert "access_hash" not in response.text
+        assert_discovered_topic(client, telegram_server)
+        assert (
+            sum(
+                isinstance(q, raw.functions.messages.GetDialogs)
+                for q in telegram_server.queries
+            )
+            == 2
+        )
+    assert not SESSION_LEASES._states
+
+
+def test_recent_chats_from_disk_after_restart(settings, telegram_server):
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        chats = client.post("/api/v1/chats/refresh", json={}).json()
+    path = settings.workdir / "users" / "123456" / "latest_chats.json"
+    count = len(telegram_server.started)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        snapshot = client.get("/api/v1/chats").json()
+        assert snapshot["chats"] == chats
+        timestamp = datetime.fromisoformat(
+            snapshot["updated_at"].replace("Z", "+00:00")
+        )
+        assert timestamp.timestamp() == pytest.approx(path.stat().st_mtime, abs=1e-6)
+        path.write_text("[]", encoding="utf-8")
+        empty = client.get("/api/v1/chats").json()
+        assert empty["chats"] == [] and empty["updated_at"] is not None
+        path.unlink()
+        assert client.get("/api/v1/chats").json() == {"updated_at": None, "chats": []}
+        assert len(telegram_server.started) == count
+
+
 def test_discover_folders_and_run_by_id(settings, telegram_server):
     peer = raw.types.InputPeerChannel(channel_id=5, access_hash=43)
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
@@ -470,6 +536,26 @@ def test_discover_folders_and_run_by_id(settings, telegram_server):
             == telegram_server.me.id
         )
         assert len(telegram_server.queries) == count
+        user_dir = settings.workdir / "users" / "123456"
+        (user_dir / "latest_chats.json").write_text('[{"id": 123}]', encoding="utf-8")
+        before = client.get("/api/v1/chats").json()
+        assert before["chats"] == [{"id": 123}]
+        chats = client.post("/api/v1/chats/refresh", json={"folder": "7"}).json()
+        assert [c["id"] for c in chats] == [CHAT]
+        assert_discovered_topic(client, telegram_server)
+        for folder in ("8", "missing"):
+            assert (
+                client.post(
+                    "/api/v1/chats/refresh", json={"folder": folder}
+                ).status_code
+                == 409
+            )
+        assert client.get("/api/v1/users/123456/chats").json() == before["chats"]
+        assert client.get("/api/v1/chats").json() == before
+        assert not any(
+            isinstance(q, raw.functions.messages.GetDialogs)
+            for q in telegram_server.queries
+        )
         configure(client, CHAT)
         assert run_once(client, folder="7")["status"] == "completed"
         assert run_once(client, folder="8")["status"] == "failed"

@@ -452,9 +452,12 @@ async def test_login_loads_explicit_folder_chats(
     await signer.login(folder=folder_selector, print_chat=True)
 
     latest_chats_file = signer.get_user_dir(signer.user) / "latest_chats.json"
-    latest_chats = json.loads(latest_chats_file.read_text(encoding="utf-8"))
+    assert not latest_chats_file.exists()
     assert calls == {"get_dialogs": 0, "get_folders": 1}
-    assert [chat["id"] for chat in latest_chats] == [1001, 1002]
+    assert [line.split(",")[0] for line in outputs if line.startswith("id: ")] == [
+        "id: 1001",
+        "id: 1002",
+    ]
     assert any("Folder: id: 7, name: Sign" in str(message) for message in outputs)
 
 

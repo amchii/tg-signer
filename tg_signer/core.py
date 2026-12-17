@@ -35,7 +35,7 @@ import httpx2
 from croniter import CroniterBadCronError, croniter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pyrogram import Client as BaseClient
-from pyrogram import errors, filters
+from pyrogram import errors, filters, raw
 from pyrogram.enums import ChatMembersFilter, ChatType
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
 from pyrogram.methods.utilities.idle import idle
@@ -47,7 +47,6 @@ from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
-    Object,
     User,
 )
 
@@ -79,7 +78,13 @@ from .locks import (
     session_resource_key,
 )
 from .notification.server_chan import sc_send
-from .services import AccountCache, AccountProfile, FolderInfo, FolderSnapshot
+from .services import (
+    AccountCache,
+    AccountProfile,
+    FolderInfo,
+    FolderSnapshot,
+    save_recent_chats,
+)
 from .sign_record_store import SignRecordStore
 from .utils import UserInput, get_now, print_to_user
 from .utils import get_timezone as _get_timezone
@@ -313,8 +318,15 @@ class Client(SafeGetForumTopics, BaseClient):
         super().__init__(name, *args, **kwargs)
         self.key = key or str(pathlib.Path(self.workdir).joinpath(self.name).resolve())
         self._session_lease: SessionLease | None = None
+        self.forum_peers: dict[int, raw.types.Channel] = {}
         self._handler_group_counter = count(1)
         self._handler_cleanup_tasks: set[asyncio.Task] = set()
+
+    async def handle_updates(self, updates):
+        # 短连接查询没有消息消费者，避免为推送补拉频道差异时会话已经关闭。
+        # 与签到、监控共享连接时，仍由 Kurigram 正常处理推送。
+        if self.dispatcher.groups:
+            await super().handle_updates(updates)
 
     async def authorize(self):
         if not _INTERACTIVE_LOGIN.get():
@@ -963,6 +975,13 @@ class BaseUserWorker(Generic[ConfigT]):
                 self.log_progress("检测到同账号已完成登录初始化，复用已有会话信息")
             self.set_me(me)
 
+    async def refresh_chats(self, num_of_dialogs: int, folder: str | None):
+        async with self.client_session():
+            me = self.app.me
+            chats = await self._discover_chats(me, num_of_dialogs, False, folder)
+            self.set_me(me)
+            return chats
+
     async def _discover_chats(
         self, me: User, num_of_dialogs: int, print_chat: bool, folder: str | None
     ):
@@ -983,11 +1002,20 @@ class BaseUserWorker(Generic[ConfigT]):
 
             chats = await self._call_telegram_api("messages.GetDialogs", load_recent)
 
+        # 内存 SQLite 断开即清空。论坛信息只随当前会话复用，不写进对话列表。
+        if app.storage.in_memory:
+            for chat in chats:
+                if chat_has_forum_topics(chat) and isinstance(
+                    chat.raw, raw.types.Channel
+                ):
+                    app.forum_peers[chat.id] = chat.raw
+
         latest_chats = [
             {
                 "id": chat.id,
                 "title": chat.title,
-                "type": chat.type,
+                "type": str(chat.type) if chat.type is not None else None,
+                "is_forum": bool(chat_has_forum_topics(chat)),
                 "username": chat.username,
                 "first_name": chat.first_name,
                 "last_name": chat.last_name,
@@ -1017,18 +1045,10 @@ class BaseUserWorker(Generic[ConfigT]):
                         # 忽略此类错误以保证登录初始化继续执行。
                         pass
 
-        with open(
-            self.get_user_dir(me).joinpath("latest_chats.json"),
-            "w",
-            encoding="utf-8",
-        ) as fp:
-            json.dump(
-                latest_chats,
-                fp,
-                indent=4,
-                default=Object.default,
-                ensure_ascii=False,
-            )
+        if selected_folder is None:
+            save_recent_chats(self.get_user_dir(me), latest_chats)
+
+        return latest_chats
 
     async def check_account(self):
         async with self.client_session():
@@ -1198,6 +1218,12 @@ class BaseUserWorker(Generic[ConfigT]):
             return topics
 
         return await self._call_telegram_api("channels.GetForumTopics", _collect_topics)
+
+    async def fetch_topics(self, chat_id: Union[int, str], limit: int):
+        async with self.client_session():
+            if peer := self.app.forum_peers.get(chat_id):
+                await self.app.fetch_peers([peer])
+            return await self.get_forum_topics(chat_id, limit=limit)
 
     async def list_topics(self, chat_id: Union[int, str], limit: int = 20):
         if self.user is None:

@@ -1,3 +1,5 @@
+import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
+
 const ACTIVE_STATUSES = new Set(["starting", "running", "stopping"]);
 const STATUS_LABELS = {
   starting: "启动中",
@@ -35,6 +37,7 @@ const state = {
   configs: { signer: [], monitor: [] },
   configKind: "signer",
   selectedConfig: null,
+  discovery: null,
   originalConfigText: "",
   records: [],
   users: [],
@@ -345,6 +348,7 @@ async function refreshTasks() {
 }
 
 function renderConfigList() {
+  $("#add-chat").hidden = state.configKind !== "signer";
   const entries = state.configs[state.configKind];
   const buttons = entries.map((entry) =>
     element(
@@ -393,6 +397,7 @@ async function selectConfig(name, confirmDiscard = true) {
   if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
   try {
     const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`);
+    state.discovery = null;
     state.selectedConfig = name;
     $("#config-name").value = name;
     $("#config-name").readOnly = true;
@@ -424,6 +429,7 @@ async function refreshConfigs() {
 
 function newConfig(confirmDiscard = true) {
   if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
+  state.discovery = null;
   state.selectedConfig = null;
   $("#config-name").value = "";
   $("#config-name").readOnly = false;
@@ -686,6 +692,15 @@ function updateTaskForm() {
   updateTaskNameOptions();
 }
 
+function folderOptions(folders) {
+  return folders.map((folder) => {
+    const dynamic = folder.dynamic_rules.length > 0;
+    const detail = dynamic ? "动态规则，暂不支持" : `${folder.chat_count} 个对话`;
+    return element("option", { value: folder.id, disabled: dynamic },
+      `${folder.name}（ID ${folder.id} · ${detail}）`);
+  });
+}
+
 let folderRequest = 0;
 const recentOption = () => element("option", { value: "" }, "扫描最近对话");
 
@@ -723,12 +738,7 @@ async function loadFolders(refresh = false) {
       : await api(`/api/v1/folders?account=${encodeURIComponent(account)}`);
     if (requestId !== folderRequest) return;
     const { folders, updated_at: updatedAt } = snapshot;
-    const options = folders.map((folder) => {
-      const dynamic = folder.dynamic_rules.length > 0;
-      const detail = dynamic ? "动态规则，暂不支持" : `${folder.chat_count} 个对话`;
-      return element("option", { value: folder.id, disabled: dynamic },
-        `${folder.name}（ID ${folder.id} · ${detail}）`);
-    });
+    const options = folderOptions(folders);
     const missing = previous && !options.some((option) => option.value === previous && !option.disabled);
     const choices = [recentOption(), ...options];
     if (missing) choices.unshift(element("option", { value: "unavailable", disabled: true }, "请重新选择 Folder"));
@@ -754,6 +764,8 @@ async function loadFolders(refresh = false) {
   }
 }
 
+
+const recentChats = createRecentChatsDialog({ $, api, element });
 
 async function refreshAccounts() {
   const { accounts, fixed, in_memory: memory, default_account: defaultName, profiles } = await api("/api/v1/accounts");
@@ -790,9 +802,13 @@ async function refreshAccounts() {
         }
       },
     }, label);
+    const recent = { type: "button", "aria-haspopup": "dialog", onClick: recentChats(account) };
     return element("div", { className: "account-row" },
-      element("div", {}, element("strong", {}, account + (account === defaultName ? "（默认）" : "")), status),
-      action("检查登录状态", "accounts/check"), action("刷新 Folder", "folders/refresh"),
+      element("button", { ...recent, className: "account-identity", "aria-label": `查看 ${account} 的最近对话` },
+        element("strong", {}, account + (account === defaultName ? "（默认）" : "")), status),
+      action("检查登录状态", "accounts/check"),
+      element("button", { ...recent, className: "button button-small button-secondary" }, "最近对话"),
+      action("刷新 Folder", "folders/refresh"),
       fixed ? null : element("button", { type: "button", className: "text-button", onClick: () => openLogin(account, true) }, "重新登录"),
       fixed ? null : action("退出登录", "accounts/logout", true));
   }));
@@ -873,6 +889,39 @@ $("#login-form").onsubmit = async (event) => {
   }
 };
 
+function populateAccounts(select, { accounts, fixed, default_account: defaultAccount, profiles }) {
+  const options = accounts.map((name) => {
+    const suffix = fixed ? "（固定会话）" : name === defaultAccount ? "（默认）" : "";
+    const profile = profiles[name];
+    const display = profile ? [profile.name, profile.username && `@${profile.username}`].filter(Boolean).join(" ") : "";
+    return element("option", { value: name }, name + (display ? ` · ${display}` : "") + suffix);
+  });
+  if (!accounts.includes(defaultAccount)) {
+    options.unshift(element("option", { value: "", disabled: true },
+      accounts.length ? "请选择账户" : "未发现会话"));
+  }
+  replaceChildren(select, options);
+  select.value = accounts.includes(defaultAccount) ? defaultAccount : "";
+  select.disabled = fixed || !accounts.length;
+}
+
+const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
+
+async function addChat() {
+  try {
+    const config = parseConfigEditor();
+    if (!Array.isArray(config.chats)) throw new Error("请检查签到配置的 chats 列表");
+    await pickChat(state.discovery?.account, (target, discovery) => {
+      state.discovery = discovery;
+      config.chats.push({ ...target, actions: [{ action: 1, text: "" }], action_interval: 1 });
+      $("#config-editor").value = JSON.stringify(config, null, 2) + "\n";
+      updateDirtyState();
+    });
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function loadAccounts() {
   const select = $("#task-account");
   select.disabled = true;
@@ -880,21 +929,9 @@ async function loadAccounts() {
   $("#account-help").textContent = "";
   loadFolders();
   try {
-    const { accounts, fixed, default_account: defaultAccount, profiles = {} } = await api("/api/v1/accounts");
-    const options = accounts.map((name) => {
-      const suffix = fixed ? "（固定会话）" : name === defaultAccount ? "（默认）" : "";
-      const profile = profiles[name];
-      const display = profile ? [profile.name, profile.username && `@${profile.username}`].filter(Boolean).join(" ") : "";
-      return element("option", { value: name }, name + (display ? ` · ${display}` : "") + suffix);
-    });
-    if (!accounts.includes(defaultAccount)) {
-      options.unshift(element("option", { value: "", disabled: true },
-        accounts.length ? "请选择账户" : "未发现会话"));
-    }
-    replaceChildren(select, options);
-    select.value = accounts.includes(defaultAccount) ? defaultAccount : "";
-    select.disabled = fixed || !accounts.length;
-    if (!accounts.length) {
+    const data = await api("/api/v1/accounts");
+    populateAccounts(select, data);
+    if (!data.accounts.length) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
     }
     loadFolders();
@@ -1009,6 +1046,7 @@ function bindEvents() {
     $$("#task-filter button").forEach((item) => item.classList.toggle("is-active", item === button));
     renderTaskTable();
   });
+  $("#add-chat").addEventListener("click", addChat);
   $("#new-config").addEventListener("click", () => newConfig());
   $("#config-kind").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-kind]");

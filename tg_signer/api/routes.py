@@ -14,12 +14,14 @@ from tg_signer.locks import LockUnavailableError
 from tg_signer.services import (
     MAX_LOG_TAIL,
     AccountCache,
+    ChatSnapshot,
     ConfigKind,
     FolderSnapshot,
     delete_config,
     list_accounts,
     list_task_names,
     load_config,
+    load_recent_chats,
     load_sign_records,
     load_user_infos,
     save_config,
@@ -38,6 +40,7 @@ from tg_signer.task_manager import (
 from .schemas import (
     AccountListResponse,
     AccountRequest,
+    ChatRefreshRequest,
     ConfigResponse,
     ConfigSummary,
     ConfigValidationResponse,
@@ -287,6 +290,25 @@ async def refresh_folders(request: Request, payload: FolderRefreshRequest):
         raise ApiError(
             502, "folder_error", "无法从 Telegram 获取 Folder，请稍后重试"
         ) from exc
+
+
+@api_router.get("/chats", response_model=ChatSnapshot)
+async def recent_chats(request: Request, account: str | None = None):
+    name = _existing_account(request, account)
+    cache = _account_cache(request, name)
+    profile = cache.profile()
+    if profile is None:
+        return ChatSnapshot()
+    return load_recent_chats(cache.workdir / "users" / str(profile.user_id))
+
+
+@api_router.post("/chats/refresh", response_model=list[dict[str, Any]])
+async def refresh_chats(request: Request, payload: ChatRefreshRequest):
+    worker = _signer(request, _existing_account(request, payload.account))
+    chats = await _account_operation(
+        request, worker.refresh_chats(payload.num_of_dialogs, payload.folder)
+    )
+    return _jsonable(chats)
 
 
 @api_router.get("/configs/{kind}", response_model=list[ConfigSummary])
@@ -547,9 +569,8 @@ async def topics(
     limit: int = Query(default=20, ge=1, le=200),
 ):
     worker = _signer(request, account)
-    result = await _with_timeout(
-        worker.list_topics(_chat_id(chat_id), limit=limit),
-        _settings(request).request_timeout,
+    result = await _account_operation(
+        request, worker.fetch_topics(_chat_id(chat_id), limit=limit)
     )
     return {"topics": _jsonable(result)}
 

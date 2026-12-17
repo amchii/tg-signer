@@ -75,6 +75,13 @@ class FolderRefreshRequest(ApiModel):
     account: str | None = None
 
 
+class ChatRefreshRequest(FolderRefreshRequest):
+    num_of_dialogs: int = Field(default=50, ge=1, le=1_000)
+    folder: str | None = None
+
+    _folder = field_validator("folder")(_normalize_folder)
+
+
 class ConfigSummary(ApiModel):
     kind: ConfigKind
     name: str

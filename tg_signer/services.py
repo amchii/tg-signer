@@ -115,7 +115,9 @@ def list_task_names(kind: ConfigKind, workdir: Path | str) -> list[str]:
     )
 
 
-def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_json_write(
+    path: Path, payload: dict[str, Any] | list[dict[str, Any]]
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
     try:
@@ -148,6 +150,27 @@ class FolderInfo(BaseModel):
 class FolderSnapshot(BaseModel):
     updated_at: datetime | None = None
     folders: list[FolderInfo] = Field(default_factory=list)
+
+
+class ChatSnapshot(BaseModel):
+    updated_at: datetime | None = None
+    chats: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def load_recent_chats(user_dir: Path) -> ChatSnapshot:
+    try:
+        with (user_dir / "latest_chats.json").open(encoding="utf-8") as file_obj:
+            modified = os.fstat(file_obj.fileno()).st_mtime
+            return ChatSnapshot(
+                updated_at=datetime.fromtimestamp(modified, timezone.utc),
+                chats=json.load(file_obj),
+            )
+    except (OSError, ValueError):
+        return ChatSnapshot()
+
+
+def save_recent_chats(user_dir: Path, chats: list[dict[str, Any]]) -> None:
+    _atomic_json_write(user_dir / "latest_chats.json", chats)
 
 
 class AccountProfile(BaseModel):
@@ -293,21 +316,11 @@ def load_user_infos(workdir: Path | str) -> list[UserInfo]:
                 data = json.load(file_obj)
         except (json.JSONDecodeError, OSError):
             continue
-        latest_chats: list[dict[str, Any]] = []
-        chats_file = user_dir / "latest_chats.json"
-        if chats_file.is_file():
-            try:
-                with chats_file.open("r", encoding="utf-8") as file_obj:
-                    loaded_chats = json.load(file_obj)
-                if isinstance(loaded_chats, list):
-                    latest_chats = loaded_chats
-            except (json.JSONDecodeError, OSError):
-                pass
         users.append(
             UserInfo(
                 user_id=user_dir.name,
                 data=data,
-                latest_chats=latest_chats,
+                latest_chats=load_recent_chats(user_dir).chats,
             )
         )
     return users

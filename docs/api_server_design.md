@@ -407,6 +407,8 @@ POST /api/v1/accounts/check
 POST /api/v1/accounts/logout
 GET /api/v1/folders?account=my_account
 POST /api/v1/folders/refresh
+GET /api/v1/chats?account=my_account
+POST /api/v1/chats/refresh
 GET /api/v1/users
 GET /api/v1/users/{user_id}/chats
 GET /api/v1/sign-records
@@ -432,6 +434,19 @@ GET /api/v1/logs/signer.log?tail=200
 
 `GET /folders` 仅读取缓存，不创建 Telegram Client。返回 `updated_at` 和 `folders`。
 时间为 `null` 表示尚无缓存；有效时间和空数组表示已获取但没有普通 Folder。
+`GET /chats` 按账户读取 `users/<user_id>/latest_chats.json`，返回 `chats` 和文件修改时间
+`updated_at`，不连接 Telegram。尚未绑定用户或没有可用缓存时，时间为 `null`。
+有效的空列表也有更新时间。账户页仅在没有缓存或手动刷新时向 Telegram 请求最近对话，
+关闭并重开弹窗会复用同一账户尚未完成的请求。签到配置选择器默认仅读取缓存。
+
+`POST /chats/refresh` 接受 `account`、`num_of_dialogs`（默认 50）和可选的 `folder`。
+返回对话列表。该接口和任务扫描最近对话时都会原子更新 `latest_chats.json`，指定 Folder
+时保留原文件。`GET /users/{user_id}/chats` 继续返回纯列表。论坛群的话题使用
+`GET /actions/topics` 单独获取，不触发最近对话扫描。内存客户端在对话发现时保留
+论坛的 peer 信息，重连后复用。该信息不写入对话缓存，也不返回给浏览器。
+此处选择已删除的 Folder 会报错，
+签到执行仍沿用跳过失效 Folder 的策略。
+
 `POST /folders/refresh` 接受 `{"account":"my_account"}`，传 `{}` 时使用默认账户。
 刷新使用非交互客户端、会话租约、限流和请求超时。刷新成功后返回与 GET 相同的结构。
 Folder 只包含 `id`、`name`、`dynamic_rules`、`chat_count`。计数合并手动添加和置顶的对话并去重，

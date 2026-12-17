@@ -151,6 +151,43 @@ async def test_login_parses_dialogs_topics_without_writing_session_string(
 
 
 @pytest.mark.asyncio
+async def test_refresh_chats_only_syncs_updates_for_active_handlers(
+    worker, telegram_server, monkeypatch
+):
+    difference = raw.functions.updates.GetChannelDifference
+    telegram_server.responses[difference] = raw.types.updates.ChannelDifferenceEmpty(
+        pts=1
+    )
+    invoke = telegram_server.invoke
+
+    async def push_during_refresh(query):
+        if isinstance(query, raw.functions.messages.GetDialogs):
+            updates = telegram_server.updates(telegram_server.message())
+            # Kurigram 遇到信息不完整的 peer 时会发起额外的频道同步。
+            updates.users.append(raw.types.User(id=789, min=True))
+            await worker.app.handle_updates(
+                raw.core.TLObject.read(BytesIO(updates.write()))
+            )
+        return await invoke(query)
+
+    monkeypatch.setattr(telegram_server, "invoke", push_during_refresh)
+    chats = await worker.refresh_chats(1, None)
+    assert chats[0]["id"] == -1000000000005
+    assert not any(isinstance(q, difference) for q in telegram_server.queries)
+
+    received = asyncio.Event()
+
+    async def observe(client, message):
+        received.set()
+
+    async with worker.client_session():
+        async with worker.registered_handlers(MessageHandler(observe)):
+            await worker.refresh_chats(1, None)
+            await asyncio.wait_for(received.wait(), timeout=3)
+    assert sum(isinstance(q, difference) for q in telegram_server.queries) == 1
+
+
+@pytest.mark.asyncio
 async def test_interactive_memory_login_reconnects_without_files(
     monkeypatch, signer_factory, telegram_server, tmp_path
 ):

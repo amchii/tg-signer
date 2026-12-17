@@ -187,6 +187,20 @@ Revoked authorization stops the run without replaying completed actions.
 These options only affect Telegram sessions. Configurations, user caches and
 check-in records remain in the working directory.
 
+In Accounts, click an account name or Recent Chats to view the chats in
+`users/<user_id>/latest_chats.json` and the file's last modification time.
+Search by name, username or ID. The console fetches up to 50 recent chats from
+Telegram only when the cache is missing or you click Refresh. Tasks scanning
+recent chats update the same file using their own limit. Folder scans leave it
+unchanged. If the cache from an older version shows a folder, click Refresh once.
+
+In Configs → Signer, choose a chat and search the cached list by name, username
+or ID. Select the latest 50 chats or a folder to fetch fresh results from Telegram.
+For a forum group you can also select a topic. In memory mode, if topics for a
+cached group fail to load after a restart, refresh the chat list containing that group.
+Fill in the check-in action after
+adding the chat. The account and folder used for discovery can be changed at launch.
+
 The task dialog lists accounts from `.session` files or, with `--in-memory`,
 accounts signed in to the current server process. The default account is preselected when available.
 Discovery does not verify authorization. An explicit session string binds the
