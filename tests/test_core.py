@@ -299,7 +299,7 @@ async def test_client_context_manager_reference_counting_and_start_stop(
 
 
 @pytest.mark.asyncio
-async def test_client_context_manager_ignores_connection_error_during_start(
+async def test_client_context_manager_releases_lease_on_connection_error_during_start(
     monkeypatch, tmp_path
 ):
     import tg_signer.core as core
@@ -317,9 +317,11 @@ async def test_client_context_manager_ignores_connection_error_during_start(
     client = get_client(name="acct", workdir=tmp_path)
     key = client.key
 
-    async with client as current:
-        assert current is client
-        assert core._CLIENT_REFS[key] == 1
+    with pytest.raises(ConnectionError, match="temporary network issue"):
+        async with client:
+            pytest.fail("未启动的客户端不能进入上下文")
+    assert core._CLIENT_REFS[key] == 0
+    assert client._session_lease is None
 
     assert start_calls == 1
     assert core._CLIENT_INSTANCES[key] is client

@@ -374,7 +374,10 @@ def test_users_records_and_log_whitelist(api_settings):
             client.get("/api/v1/sign-records", headers=AUTH).json()[0]["source"]
             == "sqlite"
         )
-        assert client.get("/api/v1/logs", headers=AUTH).json() == ["tasks.log"]
+        assert client.get("/api/v1/logs", headers=AUTH).json() == [
+            "signer.log",
+            "tasks.log",
+        ]
         assert client.get("/api/v1/logs/app.log", headers=AUTH).status_code == 404
         assert client.get("/api/v1/logs/secret.txt", headers=AUTH).status_code == 404
 

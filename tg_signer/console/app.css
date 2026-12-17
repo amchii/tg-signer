@@ -774,6 +774,22 @@ tbody tr:last-child td {
   color: var(--ink-soft);
 }
 
+.task-warning,
+#folder-warning,
+#folder-error {
+  color: var(--amber);
+  line-height: 1.5;
+}
+
+.task-warning {
+  display: block;
+  max-width: 300px;
+  margin-top: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
 .failed-chats {
   max-width: 260px;
   white-space: normal;
@@ -988,7 +1004,35 @@ tbody tr:last-child td {
   color: #879089;
 }
 
+.folder-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+#folder-purpose {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.field select,
+.field input {
+  min-width: 0;
+}
+
+.field :disabled {
+  color: var(--ink-soft);
+  background: #f3f4ef;
+}
+
+#folder-error:empty,
+#account-help:empty {
+  display: none;
+}
+
 .field-row {
+  align-items: start;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
@@ -1391,6 +1435,10 @@ tbody tr:last-child td {
   .toolbar-note { margin-top: 10px; }
   .segmented { max-width: 100%; overflow-x: auto; }
   .field-row { grid-template-columns: 1fr; }
+  .task-dialog .dialog-body { gap: 13px; padding: 16px; }
+  .task-dialog .dialog-header,
+  .task-dialog .dialog-footer { padding: 14px 16px; }
+  #task-form-error:empty { display: none; }
   .editor-header { align-items: flex-end; }
   .field-name { grid-template-columns: 1fr; }
   .editor-footer { display: block; }

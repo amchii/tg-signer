@@ -116,7 +116,7 @@ Console 第一版包括：
 - Server 概览和近期任务。
 - 一次性签到以及 signer、monitor、automation 持久任务的启动和停止。
 - Signer/Monitor JSON 配置的查看、校验、保存和删除。
-- 签到记录、用户缓存和日志 tail。
+- 账户选择、按账户查询 Telegram Folder、签到记录、用户缓存、签到进度和任务状态日志。
 
 Automation 支持 JSON/YAML 和自定义 handler，因此配置编辑仍由现有 CLI 管理；
 Console 可以通过手动输入配置名启动 automation 任务。任务状态每 2.5 秒轮询，日志仅在
@@ -273,7 +273,7 @@ class TaskManager:
 - `stop` 必须等待 worker 完成清理。
 - 一次性任务正常结束进入 `completed`，持续任务被用户停止后进入 `stopped`。
 - 任务异常写入 `failed/error`，不能因后台异常导致 Server 退出；API 只返回清理后的
-  错误信息，完整 traceback 仅写日志。
+  错误信息，完整 traceback 仅写本机诊断日志。创建签到 Worker 时失败也会写入脱敏的签到日志。
 - `asyncio.Task` 的 done callback 负责写入终态、结束时间和可序列化结果。
 - 终态只保留最近 200 项且最长保留 24 小时，防止内存任务表持续增长。
 - FastAPI lifespan 关闭时调用 `TaskManager.shutdown()`。
@@ -395,15 +395,37 @@ POST   /api/v1/configs/{kind}/{name}/validate
 如果对应 `(kind, task_name)` 当前正在运行，`PUT` 和 `DELETE` 返回
 `409 Conflict`。第一阶段不做配置热更新；配置变更只对下一次任务启动生效。
 
-### 8.3 用户、记录和日志
+### 8.3 账户、Folder、用户、记录和日志
 
 ```text
+GET /api/v1/accounts
+GET /api/v1/folders?account=my_account
+POST /api/v1/folders/refresh
 GET /api/v1/users
 GET /api/v1/users/{user_id}/chats
 GET /api/v1/sign-records
 GET /api/v1/logs
 GET /api/v1/logs/tasks.log?tail=200
+GET /api/v1/logs/signer.log?tail=200
 ```
+
+`accounts` 返回 `default_account`、`fixed`、`accounts` 和可用的 `profiles`，后者按账户名
+提供缓存的 Telegram 用户 ID、显示名称和用户名。普通模式仅列出 `.session`，内存模式仅列出
+`.session_string`，不读取文件内容或跟随符号链接。指定会话字符串时只返回绑定账户，
+指定其他账户返回 422。
+
+`GET /folders` 仅读取缓存，不创建 Telegram Client。返回 `updated_at` 和 `folders`。
+时间为 `null` 表示尚无缓存；有效时间和空数组表示已获取但没有普通 Folder。
+`POST /folders/refresh` 接受 `{"account":"my_account"}`，传 `{}` 时使用默认账户。
+刷新使用非交互客户端、会话租约、限流和请求超时。刷新成功后返回与 GET 相同的结构。
+Folder 只包含 `id`、`name`、`dynamic_rules`、`chat_count`。计数合并手动添加和置顶的对话并去重，
+动态规则的计数为 `null`。
+
+工作目录中的 `users/.accounts/` 保存会话到用户的映射，文件名使用会话标识摘要。
+`users/<user_id>/folders.json` 原子保存 Folder 快照。主动刷新、CLI 列表查询和显式
+Folder 发现共用此缓存。无后台刷新或强制过期。Telegram 查询失败时保留上次成功的快照。
+控制台切换账户后清空选择并忽略过期响应，同账户刷新后按 ID 恢复选择。若该 ID 不再可选，
+用户需重新选择 Folder 或主动选择最近对话。
 
 签到记录优先读取 SQLite，并继续兼容未迁移的 `sign_record.json`。
 
@@ -434,7 +456,10 @@ POST   /api/v1/tasks/{task_id}/stop
 
 `folder` 为可选字段，语义等价于 CLI 的 `--from-folder`，可填 Folder 名称或 ID。
 每次显式指定时都重新查询 Folder，不受登录缓存影响。此时只加载手动添加或置顶的对话，
-`num_of_dialogs` 不再生效。包含动态规则的 Folder 会在任务运行时报 `ChatFolderError`，
+`num_of_dialogs` 不再生效。仅签到任务在指定 Folder 不存在时记录 WARNING，并在任务
+`warning` 中提示重新选择。跳过发现后直接使用配置的 `chat_id`，不调用 `GetDialogs`，
+不覆盖上次的对话列表。单次签到仍按实际动作结果判定，持续任务继续调度。
+登录、监控、自动化保留原有缺失报错。重名或包含动态规则会在任务运行时报 `ChatFolderError`，
 任务状态变为 `failed`。
 `run-once` 请求同样支持 `folder`，任务的创建响应与查询接口会回显该字段。
 
@@ -475,8 +500,10 @@ tg-signer --workdir .signer serve
 
 日志接口要求：
 
-- 服务实例通过 `TaskLog` 在内存中保存最近 2,000 条状态变化，重启时清空。
-- 日志列表只返回 `tasks.log`。每条事件只包含 UTC 时间、任务 ID、类型、模式和状态。
+- 每个服务实例在内存中分别保存最近 2,000 条签到进度和任务状态，重启时清空。
+- `signer.log` 仅接收托管签到 Worker 主动上报的业务进度，包含时间、级别、账户、任务、
+  聊天、动作类型、汇总与下次执行时间。动作正文、收到的消息和原始异常不进入此日志。
+- `tasks.log` 记录 UTC 时间、任务 ID、类型、模式和状态。
 - `tail` 取值范围为 1 到 2,000，默认 200。其他日志名返回 404。
 - 原始诊断日志只供本机排查，API 不枚举或读取磁盘文件，即使存在同名文件。
 
@@ -503,6 +530,7 @@ Telegram Client 的跨进程排他键与现有 Client 注册表一致：文件 s
   前获取，最后一个任务清理后释放。
 - 独立 CLI 中任何需要创建 Telegram Client 的命令都必须获取同一 Lease，包括
   login/logout、run/run-once、monitor、automation、消息发送和 Telegram 查询。
+- 客户端启动被取消或失败时，按初始化状态停止客户端或断开连接，清理后再释放租约。
 - 获取失败时不得尝试连接，提示用户改用 `tg-signer server ...` 或先停止 Server
   中使用该 session 的任务。
 - 纯本地的配置、记录和版本查询不需要 Session Lease。

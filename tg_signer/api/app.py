@@ -11,7 +11,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from tg_signer import __version__
+from tg_signer.core import WorkerError
 from tg_signer.locks import server_instance_lock
+from tg_signer.services import SignLog
 from tg_signer.task_manager import TaskManager, WorkerRuntime
 
 from .routes import api_router, health_router
@@ -56,7 +58,9 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 explicit_token=settings.api_token,
                 token_file=settings.api_token_file,
             )
+            sign_log = SignLog()
             runtime = WorkerRuntime(
+                sign_log=sign_log,
                 workdir=settings.workdir,
                 session_dir=settings.session_dir,
                 proxy=settings.proxy,
@@ -67,6 +71,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
             app.state.api_token = token
             app.state.api_token_path = token_path
             app.state.task_manager = manager
+            app.state.logs = {log.name: log for log in (sign_log, manager.task_log)}
             app.state.ready = True
             try:
                 yield
@@ -106,6 +111,12 @@ def create_app(settings: ApiSettings) -> FastAPI:
             status_code=exc.status_code,
             content={"error": {"code": exc.code, "message": exc.message}},
             headers={"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None,
+        )
+
+    @app.exception_handler(WorkerError)
+    async def handle_worker_error(request: Request, exc: WorkerError):
+        return await handle_api_error(
+            request, ApiError(409, "worker_not_ready", str(exc))
         )
 
     @app.exception_handler(RequestValidationError)

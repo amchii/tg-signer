@@ -38,7 +38,7 @@ const state = {
   records: [],
   users: [],
   logs: [],
-  selectedLog: "",
+  selectedLog: "signer.log",
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -144,7 +144,9 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
   return response.status === 204 ? null : payload;
 }
@@ -203,6 +205,9 @@ function taskIdentity(task) {
     element("span", { className: "task-name" }, task.task_name),
     element("span", { className: "task-subtitle" }, task.id.slice(0, 10)),
   );
+  if (task.warning) {
+    text.append(element("span", { className: "task-warning", role: "status" }, task.warning));
+  }
   const result = task.result;
   if (Array.isArray(result?.failed_chats)) {
     text.append(element("span", { className: "task-result" },
@@ -561,7 +566,8 @@ function renderUsers() {
 
 function renderLogOptions() {
   const select = $("#log-name");
-  const options = state.logs.map((name) => element("option", { value: name }, name));
+  const labels = { "signer.log": "签到日志", "tasks.log": "任务状态" };
+  const options = state.logs.map((name) => element("option", { value: name }, labels[name] || name));
   if (!options.length) options.push(element("option", { value: "" }, "暂无任务日志"));
   replaceChildren(select, options);
   if (state.selectedLog && state.logs.includes(state.selectedLog)) {
@@ -580,7 +586,13 @@ async function loadSelectedLog(silent = false) {
   }
   try {
     const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=500`);
-    $("#log-view").textContent = log.lines.length ? log.lines.join("\n") : "暂无任务状态变化";
+    if (log.name !== state.selectedLog) return;
+    const view = $("#log-view");
+    const follow = !silent || view.scrollHeight - view.scrollTop - view.clientHeight < 32;
+    const empty = log.name === "signer.log" ? "暂无签到日志，启动签到任务后会显示执行进度。" : "暂无任务状态变化";
+    const content = log.lines.length ? log.lines.join("\n") : empty;
+    if (view.textContent !== content) view.textContent = content;
+    if (follow) view.scrollTop = view.scrollHeight;
     if (!silent) setUpdated();
   } catch (error) {
     if (!silent) toast(errorMessage(error), true);
@@ -640,6 +652,13 @@ function switchPage(page) {
 
 function updateTaskNameOptions() {
   const kind = $("#task-kind").value;
+  const name = $("#task-name");
+  // datalist 会按输入框的当前值过滤，切换类型时不能沿用上一类的配置名。
+  if (name.dataset.kind !== kind) {
+    name.value = "";
+    name.dataset.kind = kind;
+    $("#task-form-error").textContent = "";
+  }
   const entries = state.configs[kind] || [];
   replaceChildren(
     $("#task-name-options"),
@@ -662,12 +681,114 @@ function updateTaskForm() {
   updateTaskNameOptions();
 }
 
+let folderRequest = 0;
+const recentOption = () => element("option", { value: "" }, "扫描最近对话");
+
+function syncDialogCount() {
+  const folder = $("#task-folder");
+  const invalid = folder.value === "unavailable";
+  folder.setCustomValidity(invalid ? "请重新选择 Folder，或明确选择扫描最近对话。" : "");
+  $("#task-dialog-count").disabled = Boolean(folder.value);
+  $("#folder-warning").hidden = !invalid;
+}
+
+async function loadFolders(refresh = false) {
+  const requestId = ++folderRequest;
+  const account = $("#task-account").value;
+  const select = $("#task-folder");
+  const hint = $("#folder-help");
+  const button = $("#reload-folders");
+  const previous = refresh ? select.value : "";
+  if (!refresh) {
+    replaceChildren(select, [recentOption()]);
+    syncDialogCount();
+  }
+  select.disabled = true;
+  button.disabled = true;
+  button.textContent = refresh ? "刷新中…" : "刷新";
+  $("#folder-error").textContent = "";
+  if (!account) {
+    hint.textContent = "选择账户后读取本地缓存。";
+    return;
+  }
+  if (!refresh) hint.textContent = "正在读取本地缓存…";
+  try {
+    const snapshot = refresh
+      ? await api("/api/v1/folders/refresh", { method: "POST", body: { account } })
+      : await api(`/api/v1/folders?account=${encodeURIComponent(account)}`);
+    if (requestId !== folderRequest) return;
+    const { folders, updated_at: updatedAt } = snapshot;
+    const options = folders.map((folder) => {
+      const dynamic = folder.dynamic_rules.length > 0;
+      const detail = dynamic ? "动态规则，暂不支持" : `${folder.chat_count} 个对话`;
+      return element("option", { value: folder.id, disabled: dynamic },
+        `${folder.name}（ID ${folder.id} · ${detail}）`);
+    });
+    const missing = previous && !options.some((option) => option.value === previous && !option.disabled);
+    const choices = [recentOption(), ...options];
+    if (missing) choices.unshift(element("option", { value: "unavailable", disabled: true }, "请重新选择 Folder"));
+    replaceChildren(select, choices);
+    select.value = missing ? "unavailable" : previous;
+    syncDialogCount();
+    if (updatedAt) {
+      const time = new Date(updatedAt).toLocaleString("zh-CN", { hour12: false });
+      hint.textContent = `上次更新 ${time}${folders.length ? "" : " · 没有普通 Folder"}`;
+    } else {
+      hint.textContent = "暂无 Folder 缓存。点击刷新从 Telegram 获取，也可直接使用最近对话。";
+    }
+  } catch (error) {
+    if (requestId !== folderRequest) return;
+    if (!refresh) hint.textContent = "";
+    $("#folder-error").textContent = `${refresh ? "刷新" : "读取缓存"}失败，${errorMessage(error)}`;
+  } finally {
+    if (requestId === folderRequest) {
+      button.disabled = false;
+      button.textContent = "刷新";
+      select.disabled = select.options.length === 1;
+    }
+  }
+}
+
+
+async function loadAccounts() {
+  const select = $("#task-account");
+  select.disabled = true;
+  replaceChildren(select, [element("option", { value: "" }, "正在读取账户…")]);
+  $("#account-help").textContent = "";
+  loadFolders();
+  try {
+    const { accounts, fixed, default_account: defaultAccount, profiles = {} } = await api("/api/v1/accounts");
+    const options = accounts.map((name) => {
+      const suffix = fixed ? "（固定会话）" : name === defaultAccount ? "（默认）" : "";
+      const profile = profiles[name];
+      const display = profile ? [profile.name, profile.username && `@${profile.username}`].filter(Boolean).join(" ") : "";
+      return element("option", { value: name }, name + (display ? ` · ${display}` : "") + suffix);
+    });
+    if (!accounts.includes(defaultAccount)) {
+      options.unshift(element("option", { value: "", disabled: true },
+        accounts.length ? "请选择账户" : "未发现会话"));
+    }
+    replaceChildren(select, options);
+    select.value = accounts.includes(defaultAccount) ? defaultAccount : "";
+    select.disabled = fixed || !accounts.length;
+    if (!accounts.length) {
+      $("#account-help").textContent = "请用 tg-signer login 登录，再重新打开此窗口。";
+    }
+    loadFolders();
+  } catch (error) {
+    replaceChildren(select, [element("option", { value: "" }, "账户加载失败")]);
+    $("#account-help").textContent = error.status === 404
+      ? "当前服务不支持账户列表，请重启更新后的 API Server。"
+      : errorMessage(error);
+  }
+}
+
 async function openTaskDialog(oneShot = false) {
   $("#task-form").reset();
   $("#task-mode").value = oneShot ? "one_shot" : "persistent";
   $("#task-form-error").textContent = "";
   try {
-    await Promise.all([loadConfigNames("signer"), loadConfigNames("monitor")]);
+    await Promise.all([loadAccounts(), loadConfigNames("signer"), loadConfigNames("monitor")]);
   } catch (error) {
     toast(errorMessage(error), true);
   }
@@ -683,9 +804,20 @@ async function submitTask(event) {
     num_of_dialogs: Number($("#task-dialog-count").value),
   };
   const account = $("#task-account").value.trim();
-  if (account) payload.account = account;
+  if (!account) {
+    $("#task-form-error").textContent = "请选择已登录的账户。";
+    return;
+  }
+  payload.account = account;
   const folder = $("#task-folder").value.trim();
-  if (folder) payload.folder = folder;
+  if (folder && $("#task-folder").disabled) {
+    $("#task-form-error").textContent = "请等待 Folder 刷新完成。";
+    return;
+  }
+  if (folder) {
+    payload.folder = folder;
+    delete payload.num_of_dialogs;
+  }
   if (!payload.task_name) {
     $("#task-form-error").textContent = "请输入配置名称。";
     return;
@@ -733,6 +865,15 @@ function bindEvents() {
   });
   $("#quick-start").addEventListener("click", () => openTaskDialog(false));
   $("#quick-run-once").addEventListener("click", () => openTaskDialog(true));
+  $("#quick-sign-log").addEventListener("click", () => {
+    state.selectedLog = "signer.log";
+    switchPage("activity");
+    switchActivity("logs");
+  });
+  $("#task-account").addEventListener("change", () => loadFolders());
+  $("#task-folder").addEventListener("change", syncDialogCount);
+  $("#reload-folders").addEventListener("click", () => loadFolders(true));
+  $("#task-dialog").addEventListener("close", () => { folderRequest++; });
   $("#task-form").addEventListener("submit", submitTask);
   $("#close-task-dialog").addEventListener("click", () => $("#task-dialog").close());
   $("#cancel-task-dialog").addEventListener("click", () => $("#task-dialog").close());

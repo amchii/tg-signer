@@ -171,13 +171,35 @@ Revoked authorization stops the run without replaying completed actions.
 With `--in-memory` and no explicit session string, re-submit the task after
 logging in. The server reads the updated `.session_string` file on the next request.
 
-The console and log API expose only `tasks.log`, which retains the latest 2,000
-task status changes in memory until the server restarts. Full exceptions and
-tracebacks remain in the local diagnostic logs.
+The task dialog lists accounts from `.session` files or, with `--in-memory`,
+`.session_string` files. The default account is preselected when available.
+Discovery does not verify authorization. An explicit session string binds the
+server to one account and the API rejects attempts to select another.
+Starting the server, opening the dialog and switching accounts work offline.
+The console shows cached profile names, folders and the last update time.
+Click Refresh to query Telegram. Refresh keeps the current folder ID when
+available and preserves the cache on failure. Switching accounts clears the
+selection. If a refresh shows the chosen folder is gone or now uses dynamic
+rules, select another folder or explicitly choose recent chats.
+
+Running `tg-signer list-folders` or starting a task with an explicit folder also
+updates `users/<user_id>/folders.json` in the same work directory. This cache
+survives restarts and has no automatic expiration.
+
+Open the check-in log from the overview or the runtime logs tab. `signer.log`
+shows managed check-in progress, including the account, task, chat, action type,
+failures, totals and next run time. `tasks.log` shows lifecycle events. Each
+stream keeps 2,000 entries in memory until restart. The console displays the
+latest 500 and refreshes every four seconds by default. Standalone CLI logs,
+message bodies, action parameters and tracebacks stay local.
 
 `server start` and `server run-once` accept an optional `--from-folder` name or ID. Each explicit
 selection triggers a fresh lookup even when another task has logged in to the
-same account. Folder discovery leaves the configured check-in targets unchanged.
+same account. If a selected folder is missing at check-in time, the signer
+logs a warning, skips discovery and uses the configured chat IDs without scanning
+recent chats. The console prompts you to reselect a folder for the next run.
+Ambiguous names, dynamic rules, login failures and network errors keep their
+usual error handling.
 
 A chat counts as successful when all configured actions finish. This does not
 guarantee that a bot confirmed the check-in. The console and `server run-once`

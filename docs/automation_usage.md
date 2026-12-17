@@ -51,7 +51,10 @@ tg-signer server start automation my_auto --from-folder Sign
 Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对话，指定后不会使用 `--num-of-dialogs`；不支持联系人、机器人、群组或频道等动态规则 Folder。
 
 服务端每次启动任务都会查询显式指定的 Folder，同账号的其他任务不会跳过这一步。
-服务端的任务事件可在控制台的“任务日志”中查看。授权失效时，请重新登录后再启动任务。
+控制台切换账户时仅读取本地 Folder 缓存，点击“刷新”或执行 `tg-signer list-folders`
+才会主动查询 Telegram。自动化任务启动时也会更新缓存。同名 Folder 按 ID 区分。
+自动化任务找不到指定 Folder 时仍会报错，跳过发现并继续执行的行为只适用于签到。
+服务端的任务事件可在控制台的“运行日志 → 任务状态”中查看。授权失效时，请重新登录后再启动任务。
 请提前登录并创建任务配置。使用 `ai_reply` 时还需配置 OpenAI，服务端不会提示输入凭据。
 
 ## 3. 先理解配置结构（心智模型）

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .core import SignResult, WorkerError
 from .locks import LockUnavailableError
-from .services import TaskLog
+from .services import SignLog, TaskLog
 
 TaskKind = Literal["signer", "monitor", "automation"]
 TaskMode = Literal["one_shot", "persistent"]
@@ -46,6 +46,9 @@ class TaskSpec:
     num_of_dialogs: int = 20
     folder: str | None = None
     options: dict[str, Any] = field(default_factory=dict)
+    on_folder_warning: Callable[[str], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def active_key(self) -> tuple[TaskKind, str, str]:
@@ -63,6 +66,10 @@ class ManagedTask:
     finished_at: datetime | None = None
     result: Any = None
     error: str | None = None
+    warning: str | None = None
+
+    def set_warning(self, message: str) -> None:
+        self.warning = message
 
     @property
     def active(self) -> bool:
@@ -82,6 +89,7 @@ class ManagedTask:
             "finished_at": self.finished_at,
             "result": self.result,
             "error": self.error,
+            "warning": self.warning,
         }
 
 
@@ -149,7 +157,10 @@ class TaskManager:
                 return
             managed.status = "running"
             self._record_status(managed)
-            managed.result = await self._runner(managed.spec, managed.stop_event)
+            spec = managed.spec
+            if spec.kind == "signer" and spec.folder is not None:
+                spec = replace(spec, on_folder_warning=managed.set_warning)
+            managed.result = await self._runner(spec, managed.stop_event)
         except asyncio.CancelledError:
             managed.status = "stopped"
         except BaseException as exc:  # noqa: BLE001
@@ -279,6 +290,7 @@ class WorkerRuntime:
     proxy: dict[str, Any] | None = None
     session_string: str | None = None
     in_memory: bool = False
+    sign_log: SignLog | None = None
 
     async def run(self, spec: TaskSpec, stop_event: asyncio.Event) -> Any:
         common = {
@@ -295,8 +307,8 @@ class WorkerRuntime:
         if spec.kind == "signer":
             from tg_signer.core import UserSigner
 
-            worker = UserSigner(**common)
             if spec.options.get("action") == "schedule_messages":
+                worker = UserSigner(**common)
                 action = spec.options["payload"]
                 return await worker.schedule_messages(
                     action["chat_id"],
@@ -306,13 +318,29 @@ class WorkerRuntime:
                     action["random_seconds"],
                     message_thread_id=action.get("message_thread_id"),
                 )
-            return await worker.run(
-                spec.num_of_dialogs,
-                only_once=spec.mode == "one_shot",
-                force_rerun=spec.mode == "one_shot",
-                stop_event=stop_event,
-                folder=spec.folder,
-            )
+            try:
+                worker = UserSigner(**common)
+                worker.folder_warning = spec.on_folder_warning
+                if self.sign_log is not None:
+                    worker.sign_progress = self.sign_log.record
+                return await worker.run(
+                    spec.num_of_dialogs,
+                    only_once=spec.mode == "one_shot",
+                    force_rerun=spec.mode == "one_shot",
+                    stop_event=stop_event,
+                    folder=spec.folder,
+                )
+            except Exception as exc:
+                if self.sign_log is not None:
+                    self.sign_log.record(
+                        spec.account,
+                        spec.task_name,
+                        "ERROR",
+                        str(exc)
+                        if isinstance(exc, WorkerError)
+                        else f"签到任务失败（{type(exc).__name__}），请查看任务详情",
+                    )
+                raise
         if spec.mode != "persistent":
             raise ValueError(f"{spec.kind} 不支持一次性运行模式")
         if spec.kind == "monitor":

@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tg_signer.config import parse_chat_id_or_username
 from tg_signer.core import DICE_EMOJIS
-from tg_signer.services import ConfigKind, validate_resource_name
+from tg_signer.services import AccountProfile, ConfigKind, validate_resource_name
 from tg_signer.task_manager import TaskKind, TaskMode, TaskStatus
 
 
@@ -41,6 +41,17 @@ class ErrorResponse(ApiModel):
 class HealthResponse(ApiModel):
     status: Literal["ok", "not_ready"]
     version: str
+
+
+class AccountListResponse(ApiModel):
+    default_account: str
+    fixed: bool
+    accounts: list[str]
+    profiles: dict[str, AccountProfile] = Field(default_factory=dict)
+
+
+class FolderRefreshRequest(ApiModel):
+    account: str | None = None
 
 
 class ConfigSummary(ApiModel):
@@ -112,6 +123,7 @@ class TaskResponse(ApiModel):
     finished_at: datetime | None = None
     result: Any = None
     error: str | None = None
+    warning: str | None = None
 
 
 class RunOnceRequest(ApiModel):

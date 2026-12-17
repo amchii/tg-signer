@@ -149,6 +149,8 @@ def _print_task(task: dict[str, Any]) -> None:
         )
         if result["failed_chats"]:
             click.echo("  失败聊天 " + "、".join(map(str, result["failed_chats"])))
+    if task.get("warning"):
+        click.echo(f"  warning: {task['warning']}")
     if task.get("error"):
         click.echo(f"  error: {task['error']}")
 

@@ -1,11 +1,14 @@
+import hashlib
 import json
 import os
 import tempfile
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional
+
+from pydantic import BaseModel, Field
 
 from tg_signer.config import BaseJSONConfig, MonitorConfig, SignConfigV3
 from tg_signer.sign_record_store import SignRecordStore
@@ -83,6 +86,24 @@ def config_path(kind: ConfigKind, name: str, workdir: Path | str) -> Path:
     return _ensure_within(root / safe_name / "config.json", root)
 
 
+def list_accounts(session_dir: Path, *, in_memory: bool) -> list[str]:
+    """只列出当前会话模式可用的文件名，不打开会话或验证登录。"""
+    suffix = ".session_string" if in_memory else ".session"
+    if not session_dir.is_dir():
+        return []
+    names = []
+    for path in session_dir.iterdir():
+        if not path.name.endswith(suffix) or path.is_symlink() or not path.is_file():
+            continue
+        name = path.name.removesuffix(suffix)
+        try:
+            if validate_resource_name(name) == name:
+                names.append(name)
+        except ValueError:
+            continue
+    return sorted(names, key=str.casefold)
+
+
 def list_task_names(kind: ConfigKind, workdir: Path | str) -> list[str]:
     root = config_root(kind, workdir)
     if not root.is_dir():
@@ -115,6 +136,82 @@ def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
     finally:
         if temp_path is not None and temp_path.exists():
             temp_path.unlink()
+
+
+class FolderInfo(BaseModel):
+    id: int
+    name: str
+    dynamic_rules: list[str]
+    chat_count: int | None
+
+
+class FolderSnapshot(BaseModel):
+    updated_at: datetime | None = None
+    folders: list[FolderInfo] = Field(default_factory=list)
+
+
+class AccountProfile(BaseModel):
+    user_id: int = Field(gt=0)
+    name: str
+    username: str | None = None
+
+
+@dataclass(frozen=True)
+class AccountCache:
+    workdir: Path
+    session_dir: Path
+    account: str
+    in_memory: bool
+    session_string: str | None = field(repr=False)
+
+    @property
+    def profile_path(self) -> Path:
+        # 同名账户可能来自不同的会话目录。显式会话只使用摘要，绝不写入原文。
+        if self.session_string:
+            identity = f"fixed:{self.session_string}"
+        else:
+            suffix = ".session_string" if self.in_memory else ".session"
+            path = self.session_dir.resolve() / (self.account + suffix)
+            identity = str(path)
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        return self.workdir / "users" / ".accounts" / f"{key}.json"
+
+    def _revision(self) -> str:
+        if self.session_string:
+            return "fixed"
+        suffix = ".session_string" if self.in_memory else ".session"
+        stat = (self.session_dir / (self.account + suffix)).stat()
+        # SQLite 正常写入会改变 mtime，只有会话字符串需要按修改时间失效。
+        return f"{stat.st_ino}:{stat.st_mtime_ns if self.in_memory else 0}"
+
+    def profile(self) -> AccountProfile | None:
+        try:
+            data = json.loads(self.profile_path.read_text(encoding="utf-8"))
+            if data["revision"] == self._revision():
+                return AccountProfile.model_validate(data["profile"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def bind(self, profile: AccountProfile) -> None:
+        _atomic_json_write(
+            self.profile_path,
+            {"profile": profile.model_dump(), "revision": self._revision()},
+        )
+
+    def read(self) -> FolderSnapshot:
+        profile = self.profile()
+        if profile is not None:
+            path = self.workdir / "users" / str(profile.user_id) / "folders.json"
+            try:
+                return FolderSnapshot.model_validate_json(path.read_bytes())
+            except (OSError, ValueError):
+                pass
+        return FolderSnapshot()
+
+    def save(self, user_id: int, snapshot: FolderSnapshot) -> None:
+        path = self.workdir / "users" / str(user_id) / "folders.json"
+        _atomic_json_write(path, snapshot.model_dump(mode="json"))
 
 
 def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry:
@@ -271,22 +368,33 @@ def load_sign_records(workdir: Path | str) -> list[SignRecord]:
     return records
 
 
-class TaskLog:
-    """每个服务实例独立的任务事件，避免向 API 转发诊断日志或任意日志文本。"""
-
-    name = "tasks.log"
+class ConsoleLog:
+    """每个服务实例独立的有界日志，禁止转发原始诊断日志。"""
 
     def __init__(self):
         self._lines: deque[str] = deque(maxlen=MAX_LOG_TAIL)
-
-    def record(self, task_id: str, kind: str, mode: str, status: str) -> None:
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        self._lines.append(f"{now} {task_id} {kind}/{mode} {status}")
 
     def tail(self, limit: int) -> list[str]:
         if not 1 <= limit <= MAX_LOG_TAIL:
             raise ValueError(f"tail 必须在 1..{MAX_LOG_TAIL} 之间")
         return list(self._lines)[-limit:]
+
+
+class TaskLog(ConsoleLog):
+    name = "tasks.log"
+
+    def record(self, task_id: str, kind: str, mode: str, status: str) -> None:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._lines.append(f"{now} {task_id} {kind}/{mode} {status}")
+
+
+class SignLog(ConsoleLog):
+    name = "signer.log"
+
+    def record(self, account: str, task: str, level: str, message: str) -> None:
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        line = f"[{level}] {now} 账户「{account}」- 任务「{task}」 {message}"
+        self._lines.append(" ".join(line.splitlines())[:1500])
 
 
 def tail_file(path: Path, limit: int = 200) -> list[str]:

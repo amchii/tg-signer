@@ -4,16 +4,20 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from pyrogram import errors
 from pyrogram.types import Object
 
 from tg_signer import __version__
 from tg_signer.config import parse_chat_id_or_username
-from tg_signer.core import UserSigner, WorkerError
+from tg_signer.core import UserSigner
 from tg_signer.locks import LockUnavailableError
 from tg_signer.services import (
     MAX_LOG_TAIL,
+    AccountCache,
     ConfigKind,
+    FolderSnapshot,
     delete_config,
+    list_accounts,
     list_task_names,
     load_config,
     load_sign_records,
@@ -32,9 +36,11 @@ from tg_signer.task_manager import (
 )
 
 from .schemas import (
+    AccountListResponse,
     ConfigResponse,
     ConfigSummary,
     ConfigValidationResponse,
+    FolderRefreshRequest,
     HealthResponse,
     LogResponse,
     RunOnceRequest,
@@ -83,11 +89,14 @@ def _service_error(exc: Exception) -> ApiError:
     return ApiError(500, "service_error", "服务处理失败")
 
 
-def _account(value: str | None, default: str) -> str:
+def _account(value: str | None, settings) -> str:
     try:
-        return validate_resource_name(value or default)
+        name = validate_resource_name(value or settings.account)
     except ValueError as exc:
         raise _service_error(exc) from exc
+    if settings.session_string and name != settings.account:
+        raise ApiError(422, "fixed_account", "服务已绑定会话，无法切换账户")
+    return name
 
 
 def _chat_id(value: str):
@@ -101,7 +110,7 @@ def _signer(request: Request, account: str | None, task_name: str = "api-action"
     settings = _settings(request)
     return UserSigner(
         task_name=task_name,
-        account=_account(account, settings.account),
+        account=_account(account, settings),
         proxy=settings.proxy,
         session_dir=settings.session_dir,
         workdir=settings.workdir,
@@ -115,8 +124,6 @@ def _signer(request: Request, account: str | None, task_name: str = "api-action"
 async def _with_timeout(awaitable, timeout: float):
     try:
         return await asyncio.wait_for(awaitable, timeout=timeout)
-    except WorkerError as exc:
-        raise ApiError(409, "worker_not_ready", str(exc)) from exc
     except LockUnavailableError as exc:
         raise ApiError(409, "session_busy", "Telegram 会话正被其他进程使用") from exc
     except asyncio.TimeoutError as exc:
@@ -134,6 +141,68 @@ async def ready(request: Request, response: Response) -> HealthResponse:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return HealthResponse(status="not_ready", version=__version__)
     return HealthResponse(status="ok", version=__version__)
+
+
+def _account_cache(settings, name: str) -> AccountCache:
+    return AccountCache(
+        settings.workdir,
+        settings.session_dir,
+        name,
+        settings.in_memory,
+        settings.session_string,
+    )
+
+
+def _account_names(settings) -> list[str]:
+    if settings.session_string:
+        return [_account(None, settings)]
+    return list_accounts(settings.session_dir, in_memory=settings.in_memory)
+
+
+@api_router.get("/accounts", response_model=AccountListResponse)
+async def accounts(request: Request):
+    settings = _settings(request)
+    names = _account_names(settings)
+    profiles = {
+        name: profile
+        for name in names
+        if (profile := _account_cache(settings, name).profile())
+    }
+    return AccountListResponse(
+        default_account=_account(None, settings),
+        fixed=bool(settings.session_string),
+        accounts=names,
+        profiles=profiles,
+    )
+
+
+def _folder_account(request: Request, account: str | None) -> str:
+    settings = _settings(request)
+    name = _account(account, settings)
+    if name not in _account_names(settings):
+        raise ApiError(404, "account_not_found", "未找到对应会话，请先登录账户")
+    return name
+
+
+@api_router.get("/folders", response_model=FolderSnapshot)
+async def folders(request: Request, account: str | None = None):
+    name = _folder_account(request, account)
+    return _account_cache(_settings(request), name).read()
+
+
+@api_router.post("/folders/refresh", response_model=FolderSnapshot)
+async def refresh_folders(request: Request, payload: FolderRefreshRequest):
+    name = _folder_account(request, payload.account)
+    try:
+        worker = _signer(request, name)
+        _, snapshot = await _with_timeout(
+            worker.refresh_folders(), _settings(request).request_timeout
+        )
+        return snapshot
+    except (errors.RPCError, OSError) as exc:
+        raise ApiError(
+            502, "folder_error", "无法从 Telegram 获取 Folder，请稍后重试"
+        ) from exc
 
 
 @api_router.get("/configs/{kind}", response_model=list[ConfigSummary])
@@ -257,7 +326,7 @@ async def sign_records(
 
 @api_router.get("/logs", response_model=list[str])
 async def logs(request: Request):
-    return [_manager(request).task_log.name]
+    return list(request.app.state.logs)
 
 
 @api_router.get("/logs/{log_name}", response_model=LogResponse)
@@ -266,8 +335,8 @@ async def log_lines(
     request: Request,
     tail: int = Query(default=200, ge=1, le=MAX_LOG_TAIL),
 ):
-    log = _manager(request).task_log
-    if log_name != log.name:
+    log = request.app.state.logs.get(log_name)
+    if log is None:
         raise ApiError(404, "not_found", "日志不存在")
     return LogResponse(name=log.name, lines=log.tail(tail))
 
@@ -280,7 +349,7 @@ async def tasks(request: Request):
 @api_router.post("/tasks", response_model=TaskResponse, status_code=201)
 async def start_task(payload: TaskCreateRequest, request: Request):
     settings = _settings(request)
-    account = _account(payload.account, settings.account)
+    account = _account(payload.account, settings)
     if payload.kind in {"signer", "monitor"}:
         try:
             load_config(payload.kind, payload.task_name, settings.workdir)
@@ -342,7 +411,7 @@ async def run_once(payload: RunOnceRequest, request: Request):
                 kind="signer",
                 mode="one_shot",
                 task_name=payload.task_name,
-                account=_account(payload.account, settings.account),
+                account=_account(payload.account, settings),
                 num_of_dialogs=payload.num_of_dialogs,
                 folder=payload.folder,
             )
@@ -433,7 +502,7 @@ async def schedule_messages(payload: ScheduleMessagesRequest, request: Request):
                     kind="signer",
                     mode="one_shot",
                     task_name="schedule-messages",
-                    account=_account(payload.account, settings.account),
+                    account=_account(payload.account, settings),
                     options={
                         "action": "schedule_messages",
                         "payload": payload.model_dump(),

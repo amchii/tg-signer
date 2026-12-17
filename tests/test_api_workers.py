@@ -1,5 +1,6 @@
 """API 到真实 Worker 的离线集成测试，仅替换 Telegram Session 网络边界。"""
 
+import asyncio
 import json
 import time
 from dataclasses import replace
@@ -100,23 +101,36 @@ def test_sign_results_and_records(settings, chats, outcome, succeeded):
         assert (settings.session_dir / "my_account.session_string").is_file()
 
 
-def test_cached_login_still_checks_folder(settings, telegram_server):
+@pytest.mark.parametrize("warm_login", [True, False])
+def test_missing_folder_warns_and_runs_configured_chat_only(
+    settings, telegram_server, warm_login
+):
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
         raw.types.messages.DialogFilters(filters=[])
     )
     with TestClient(create_app(settings), headers=AUTH) as client:
         configure(client, CHAT)
-        assert run_once(client)["status"] == "completed"
+        if warm_login:
+            assert run_once(client)["status"] == "completed"
+        before = len(telegram_server.queries)
         task = run_once(client, folder="Missing")
-        assert task["status"] == "failed"
-        assert "Folder" in task["error"]
-        assert (
-            sum(
-                isinstance(q, raw.functions.messages.SendMessage)
-                for q in telegram_server.queries
-            )
-            == 1
+        assert task["status"] == "completed"
+        assert task["result"]["succeeded"] == 1
+        assert "重新选择 Folder" in task["warning"]
+        assert task["error"] is None
+        lines = client.get("/api/v1/logs/signer.log").json()["lines"]
+        assert any("WARNING" in line and "Missing" in line for line in lines)
+        queries = telegram_server.queries[before:]
+        assert not any(
+            isinstance(q, raw.functions.messages.GetDialogs) for q in queries
         )
+        assert any(
+            isinstance(q, raw.functions.messages.GetDialogFilters) for q in queries
+        )
+        sent = [q for q in queries if isinstance(q, raw.functions.messages.SendMessage)]
+        assert len(sent) == 1 and sent[0].peer.channel_id == telegram_server.channel.id
+        cached = client.get("/api/v1/folders").json()
+        assert cached["updated_at"] and cached["folders"] == []
 
 
 def test_missing_ai_config_does_not_prompt(settings, monkeypatch):
@@ -179,6 +193,7 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
                 and len(next(iter(core._CLIENT_INSTANCES.values())).dispatcher.groups)
                 == 2
                 and client.get("/api/v1/sign-records").json()
+                and "下次运行时间" in client.get("/api/v1/logs/signer.log").text
             ):
                 break
             time.sleep(0.02)
@@ -210,6 +225,10 @@ def test_task_error_hides_internal_details(settings, monkeypatch):
         body = client.get("/api/v1/tasks").text
         assert str(settings.session_dir) not in body
         assert "test-credential" not in body
+        progress = client.get("/api/v1/logs/signer.log").text
+        assert "签到任务失败" in progress
+        assert "test-credential" not in progress
+        assert str(settings.session_dir) not in progress
         response = client.post(
             "/api/v1/actions/run-once",
             json={"task_name": "daily", "session_string": "test-credential"},
@@ -269,7 +288,7 @@ def test_api_exposes_only_task_events(settings, monkeypatch):
         configure(client, CHAT)
         task = run_once(client)
         assert task["status"] == "failed"
-        assert client.get("/api/v1/logs").json() == ["tasks.log"]
+        assert client.get("/api/v1/logs").json() == ["signer.log", "tasks.log"]
         for name in ("tg-signer.log", "error.log", "warn.log"):
             assert client.get(f"/api/v1/logs/{name}").status_code == 404
         response = client.get("/api/v1/logs/tasks.log")
@@ -334,3 +353,322 @@ def test_session_revoked_during_action_is_reported(settings, telegram_server):
         assert response.status_code == 409
         assert "tg-signer login" in response.json()["error"]["message"]
     assert not SESSION_LEASES._states
+
+
+@pytest.mark.parametrize(
+    ("in_memory", "names"), [(False, ["first", "shared"]), (True, ["second", "shared"])]
+)
+def test_accounts_respect_session_mode(settings, in_memory, names):
+    settings = replace(
+        settings, session_string=None, in_memory=in_memory, account="shared"
+    )
+    settings.session_dir.mkdir()
+    for file in (
+        "shared.session",
+        "shared.session_string",
+        "first.session",
+        "second.session_string",
+        "ignored.session-journal",
+    ):
+        (settings.session_dir / file).write_text("never-expose")
+    (settings.session_dir / "directory.session").mkdir()
+    (settings.session_dir / "link.session").symlink_to(
+        settings.session_dir / "first.session"
+    )
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/v1/accounts").status_code == 401
+        assert client.get("/api/v1/folders").status_code == 401
+        listing = client.get("/api/v1/accounts", headers=AUTH)
+        assert listing.json() == {
+            "default_account": "shared",
+            "fixed": False,
+            "accounts": names,
+            "profiles": {},
+        }
+        assert (
+            client.get("/api/v1/folders?account=missing", headers=AUTH).status_code
+            == 404
+        )
+        assert (
+            client.get("/api/v1/folders?account=../bad", headers=AUTH).status_code
+            == 422
+        )
+
+
+def test_fixed_session_lists_one_account_and_rejects_other_names(
+    settings, telegram_server
+):
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/accounts").json() == {
+            "default_account": "my_account",
+            "fixed": True,
+            "accounts": ["my_account"],
+            "profiles": {},
+        }
+        assert client.get("/api/v1/folders?account=other").status_code == 422
+        configure(client, CHAT)
+        result = client.post(
+            "/api/v1/actions/run-once", json={"account": "other", "task_name": "daily"}
+        )
+        assert result.json()["error"]["code"] == "fixed_account"
+        assert not telegram_server.started
+
+
+def test_discover_folders_and_run_by_id(settings, telegram_server):
+    peer = raw.types.InputPeerChannel(channel_id=5, access_hash=43)
+    telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+        raw.types.messages.DialogFilters(
+            filters=[
+                raw.types.DialogFilter(
+                    id=i,
+                    title=raw.types.TextWithEntities(text="Sign", entities=[]),
+                    pinned_peers=[peer],
+                    include_peers=[peer],
+                    exclude_peers=[],
+                    bots=(i == 8),
+                )
+                for i in (7, 8)
+            ]
+        )
+    )
+    telegram_server.responses[raw.functions.messages.GetPeerDialogs] = (
+        raw.types.messages.PeerDialogs(
+            dialogs=[],
+            messages=[],
+            users=[telegram_server.me],
+            chats=[telegram_server.channel],
+            state=raw.types.updates.State(pts=1, qts=0, date=0, seq=1, unread_count=0),
+        )
+    )
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/folders").json() == {
+            "updated_at": None,
+            "folders": [],
+        }
+        assert not telegram_server.started
+        response = client.post(
+            "/api/v1/folders/refresh", json={"account": "my_account"}
+        )
+        assert response.status_code == 200
+        assert response.json()["updated_at"]
+        assert response.json()["folders"] == [
+            {"id": 7, "name": "Sign", "dynamic_rules": [], "chat_count": 1},
+            {"id": 8, "name": "Sign", "dynamic_rules": ["机器人"], "chat_count": None},
+        ]
+        assert not SESSION_LEASES._states
+        count = len(telegram_server.queries)
+        assert client.get("/api/v1/folders").json() == response.json()
+        assert (
+            client.get("/api/v1/accounts").json()["profiles"]["my_account"]["user_id"]
+            == telegram_server.me.id
+        )
+        assert len(telegram_server.queries) == count
+        configure(client, CHAT)
+        assert run_once(client, folder="7")["status"] == "completed"
+        assert run_once(client, folder="8")["status"] == "failed"
+    assert not SESSION_LEASES._states
+
+
+def test_sign_log_contains_progress_without_diagnostics(settings, telegram_server):
+    marker = "private-message-marker"
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT, "@bad", action=SendTextAction(text=marker))
+        assert run_once(client)["result"]["outcome"] == "partial"
+        response = client.get("/api/v1/logs/signer.log")
+        assert response.status_code == 200
+        lines = response.json()["lines"]
+        body = "\n".join(lines)
+        for detail in (
+            "my_account",
+            "daily",
+            str(CHAT),
+            "开始执行",
+            "等待处理动作",
+            "发送普通文本",
+            "处理完成",
+            "@bad",
+            "签到失败",
+            "本轮签到成功 1/2",
+        ):
+            assert detail in body
+        for value in (
+            marker,
+            "Traceback",
+            str(settings.workdir),
+            telegram_server.session_string,
+            "core.py",
+        ):
+            assert value not in body
+        assert (
+            client.get("/api/v1/logs/signer.log?tail=1").json()["lines"] == lines[-1:]
+        )
+        assert marker not in client.get("/api/v1/logs/tasks.log").text
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/logs/signer.log").json()["lines"] == []
+
+
+def test_folder_cache_offline_across_restart_and_failed_refresh(
+    settings, telegram_server
+):
+    telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+        raw.types.messages.DialogFilters(
+            filters=[
+                raw.types.DialogFilter(
+                    id=12,
+                    title=raw.types.TextWithEntities(text="Daily", entities=[]),
+                    pinned_peers=[],
+                    include_peers=[],
+                    exclude_peers=[],
+                )
+            ]
+        )
+    )
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/api/v1/folders/refresh", json={}).status_code == 401
+        assert not telegram_server.started
+        cached = client.post("/api/v1/folders/refresh", json={}, headers=AUTH).json()
+        assert cached["folders"][0]["name"] == "Daily"
+    path = settings.workdir / "users" / str(telegram_server.me.id) / "folders.json"
+    assert json.loads(path.read_text()) == cached
+    before = len(telegram_server.started)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/folders").json() == cached
+        assert len(telegram_server.started) == before
+        telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+            errors.BadRequest()
+        )
+        assert client.post("/api/v1/folders/refresh", json={}).status_code == 502
+        assert client.get("/api/v1/folders").json() == cached
+    with TestClient(
+        create_app(replace(settings, session_string="different-test-session")),
+        headers=AUTH,
+    ) as client:
+        assert client.get("/api/v1/folders").json() == {
+            "updated_at": None,
+            "folders": [],
+        }
+
+
+def test_timeout_during_client_start_disconnects_before_releasing_lease(
+    settings, telegram_server, monkeypatch
+):
+    original_invoke = telegram_server.invoke
+    original_stop = core.Session.stop
+    lease_during_stop = []
+
+    async def observe_stop(session):
+        lease_during_stop.append(bool(SESSION_LEASES._states))
+        await original_stop(session)
+
+    monkeypatch.setattr(core.Session, "stop", observe_stop)
+
+    async def delay_state(query):
+        if isinstance(query, raw.functions.updates.GetState):
+            await asyncio.sleep(10)
+        return await original_invoke(query)
+
+    monkeypatch.setattr(telegram_server, "invoke", delay_state)
+    telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+        raw.types.messages.DialogFilters(filters=[])
+    )
+    with TestClient(
+        create_app(replace(settings, request_timeout=0.25)), headers=AUTH
+    ) as client:
+        response = client.post("/api/v1/folders/refresh", json={})
+        assert response.status_code == 504
+        (app,) = core._CLIENT_INSTANCES.values()
+        assert not app.is_connected and not app.is_initialized
+        assert len(telegram_server.started) == len(telegram_server.stopped) == 1
+        assert lease_during_stop == [True]
+        assert not SESSION_LEASES._states and not core._CLIENT_REFS[app.key]
+        monkeypatch.setattr(telegram_server, "invoke", original_invoke)
+        assert client.post("/api/v1/folders/refresh", json={}).status_code == 200
+        assert len(telegram_server.started) == len(telegram_server.stopped) == 2
+
+
+@pytest.mark.parametrize("content", [bytes([255]), b"invalid-session"])
+def test_bad_session_is_reported_without_reading_it_for_cache(
+    settings, telegram_server, content
+):
+    settings = replace(settings, session_string=None)
+    settings.session_dir.mkdir()
+    (settings.session_dir / "my_account.session_string").write_bytes(content)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/api/v1/folders").json() == {
+            "updated_at": None,
+            "folders": [],
+        }
+        assert not core._CLIENT_INSTANCES
+        response = client.post("/api/v1/folders/refresh", json={})
+        assert response.status_code == 409
+        assert "tg-signer login" in response.text
+        configure(client, CHAT)
+        task = run_once(client)
+        assert task["status"] == "failed"
+        assert "tg-signer login" in task["error"]
+        log = client.get("/api/v1/logs/signer.log").text
+        assert "tg-signer login" in log
+        assert str(settings.session_dir) not in log and "invalid-session" not in log
+        assert not telegram_server.started
+        assert not SESSION_LEASES._states
+
+
+def test_missing_folder_warning_visible_while_scheduled(settings, telegram_server):
+    telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+        raw.types.messages.DialogFilters(filters=[])
+    )
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+        response = client.post(
+            "/api/v1/tasks",
+            json={"kind": "signer", "task_name": "daily", "folder": "7"},
+        )
+        assert response.status_code == 201
+        task_url = f"/api/v1/tasks/{response.json()['id']}"
+        for _ in range(100):
+            if "下次运行时间" in client.get("/api/v1/logs/signer.log").text:
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("缺失 Folder 后未继续调度")
+        task = client.get(task_url).json()
+        assert task["status"] == "running"
+        assert "重新选择 Folder" in task["warning"]
+        assert task["warning"] == client.get("/api/v1/tasks").json()[0]["warning"]
+        assert not any(
+            isinstance(q, raw.functions.messages.GetDialogs)
+            for q in telegram_server.queries
+        )
+        assert client.post(task_url + "/stop").json()["status"] == "stopped"
+
+
+def test_cli_folder_cache_shared_with_console(settings, telegram_server):
+    from click.testing import CliRunner
+
+    from tg_signer.cli.signer import tg_signer
+
+    telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
+        raw.types.messages.DialogFilters(filters=[])
+    )
+    result = CliRunner().invoke(
+        tg_signer,
+        [
+            "--session_dir",
+            str(settings.session_dir),
+            "--workdir",
+            str(settings.workdir),
+            "--session-string",
+            settings.session_string,
+            "--log-dir",
+            str(settings.log_dir),
+            "--log-file",
+            str(settings.log_dir / "cli.log"),
+            "list-folders",
+        ],
+    )
+    assert result.exit_code == 0, result.exception
+    count = len(telegram_server.queries)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        cached = client.get("/api/v1/folders").json()
+        assert cached["updated_at"] and not cached["folders"]
+        assert len(telegram_server.queries) == count

@@ -130,9 +130,9 @@
                 <span><strong>编辑配置</strong><small>校验并保存 JSON 配置</small></span>
                 <span aria-hidden="true">→</span>
               </button>
-              <button class="quick-action" type="button" data-go-page="activity">
+              <button class="quick-action" type="button" id="quick-sign-log">
                 <span class="quick-icon">03</span>
-                <span><strong>查看日志</strong><small>查看任务状态变化</small></span>
+                <span><strong>查看签到日志</strong><small>跟踪签到动作、结果和下次运行时间</small></span>
                 <span aria-hidden="true">→</span>
               </button>
             </article>
@@ -218,7 +218,7 @@
           <div class="activity-tabs segmented" id="activity-tabs">
             <button class="is-active" type="button" data-activity="records">签到记录</button>
             <button type="button" data-activity="users">用户缓存</button>
-            <button type="button" data-activity="logs">任务日志</button>
+            <button type="button" data-activity="logs">运行日志</button>
           </div>
 
           <article class="panel activity-panel is-active" id="activity-records">
@@ -239,14 +239,14 @@
 
           <article class="panel activity-panel" id="activity-logs">
             <div class="panel-header log-header">
-              <div><p class="eyebrow">TASK EVENTS</p><h2>任务日志</h2></div>
+              <div><p class="eyebrow">LIVE LOGS</p><h2>运行日志</h2></div>
               <div class="log-controls">
-                <label class="select-label" for="log-name">事件来源</label>
+                <label class="select-label" for="log-name">日志来源</label>
                 <select id="log-name"></select>
-                <label class="checkbox"><input id="log-auto-refresh" type="checkbox"> 自动刷新</label>
+                <label class="checkbox"><input id="log-auto-refresh" type="checkbox" checked> 自动刷新</label>
               </div>
             </div>
-            <p class="log-hint">仅显示本次服务启动后的任务状态变化。完整诊断日志请在服务器本机查看。</p>
+            <p class="log-hint">显示本次服务启动后最近 500 条记录。消息正文和完整诊断信息仅在服务器本机可见。</p>
             <pre class="log-view" id="log-view">暂无日志</pre>
           </article>
         </section>
@@ -296,14 +296,15 @@
           </div>
           <div class="field">
             <label for="task-name">配置名称</label>
-            <input id="task-name" list="task-name-options" required autocomplete="off" placeholder="输入或选择配置名称">
+            <input id="task-name" list="task-name-options" required autocomplete="off" placeholder="输入或选择配置名称" aria-describedby="task-name-help">
             <datalist id="task-name-options"></datalist>
             <small id="task-name-help">Signer 与 Monitor 会列出已有配置。</small>
           </div>
           <div class="field-row">
             <div class="field">
               <label for="task-account">账户</label>
-              <input id="task-account" autocomplete="off" placeholder="留空使用 Server 默认账户">
+              <select id="task-account" required aria-describedby="account-help"></select>
+              <small id="account-help" role="status"></small>
             </div>
             <div class="field">
               <label for="task-dialog-count">扫描对话数</label>
@@ -312,8 +313,14 @@
           </div>
           <div class="field">
             <label for="task-folder">Folder（可选）</label>
-            <input id="task-folder" autocomplete="off" placeholder="留空则使用扫描对话数，可填 Folder 名称或 ID">
-            <small>指定后从该 Folder 手动添加的对话发现目标，扫描对话数不再生效；不支持动态规则 Folder。</small>
+            <div class="folder-controls">
+              <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>
+              <button class="button button-secondary" type="button" id="reload-folders">刷新</button>
+            </div>
+            <small id="folder-purpose">目标对话不在最近列表时，可选择它所在的 Telegram 文件夹。选中后仅加载其中手动添加或置顶的对话，忽略“扫描对话数”。任务目标仍由配置决定。</small>
+            <small id="folder-help" role="status"></small>
+            <small id="folder-warning" role="alert" hidden>原 Folder 已删除或不可用，请重新选择 Folder，或明确选择扫描最近对话。</small>
+            <small id="folder-error" role="alert"></small>
           </div>
           <p class="form-error" id="task-form-error" role="alert"></p>
         </div>
