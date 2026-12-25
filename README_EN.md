@@ -216,6 +216,20 @@ Running `tg-signer list-folders` or starting a task with an explicit folder also
 updates `users/<user_id>/folders.json` in the same work directory. This cache
 survives restarts and has no automatic expiration.
 
+Click a row in Tasks or a recent task on the overview to see the latest 500 log
+entries for that run. Each run has its own log, even when it uses the same
+configuration. Active logs refresh every four seconds by default. When a run
+ends, the server saves its record and log in `data.sqlite3` in the working
+directory. It retains the most recent 200 finished runs.
+
+Press Ctrl+C once and wait for shutdown. On startup with the same working
+directory, previously running tasks appear as stopped. The server does not
+start them automatically. Click Restart next to a persistent task and confirm
+the account, configuration and chat source. This starts a new run with the
+current configuration and keeps the previous record. A forced termination
+can lose unfinished runs. History excludes message bodies, session credentials
+and tracebacks.
+
 Open the check-in log from the overview or the runtime logs tab. `signer.log`
 shows managed check-in progress, including the account, task, chat, action type,
 failures, totals and next run time. `tasks.log` shows lifecycle events. Each
@@ -616,7 +630,7 @@ run `tree .signer`, you will see:
 ```text
 .signer
 ├── .openai_config.json  # Optional LLM configuration
-├── data.sqlite3  # SQLite check-in record database
+├── data.sqlite3  # SQLite check-in records and server task history
 ├── monitors  # Monitor tasks
 │   ├── my_monitor  # Monitor task name
 │       └── config.json  # Monitor configuration

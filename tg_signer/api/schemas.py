@@ -115,6 +115,12 @@ class LogResponse(ApiModel):
     lines: list[str]
 
 
+class TaskLogResponse(ApiModel):
+    task_id: str
+    status: TaskStatus
+    lines: list[str]
+
+
 class TaskCreateRequest(ApiModel):
     kind: TaskKind
     task_name: str

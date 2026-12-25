@@ -186,6 +186,46 @@ def test_task_start_duplicate_stop_and_config_conflict(
         )
 
 
+def test_restart_keeps_history_and_requires_manual_start(api_settings, monkeypatch):
+    starts = []
+
+    async def run(_self, spec, stop_event):
+        starts.append(spec.task_name)
+        spec.on_progress("INFO", "等待下次签到")
+        await stop_event.wait()
+
+    monkeypatch.setattr(WorkerRuntime, "run", run)
+    payload = {
+        "kind": "signer",
+        "task_name": "daily",
+        "account": "alice",
+        "num_of_dialogs": 34,
+        "folder": "Sign",
+    }
+    with TestClient(create_app(api_settings), headers=AUTH) as client:
+        client.put("/api/v1/configs/signer/daily", json=signer_payload())
+        task = client.post("/api/v1/tasks", json=payload).json()
+        path = f"/api/v1/tasks/{task['id']}"
+        assert client.get(path).json()["status"] == "running"
+
+    with TestClient(create_app(api_settings), headers=AUTH) as client:
+        previous = client.get(path).json()
+        assert previous["status"] == "stopped"
+        assert previous["finished_at"]
+        assert all(previous[key] == value for key, value in payload.items())
+        assert client.get("/api/v1/tasks").json() == [previous]
+        log = client.get(path + "/logs").json()
+        assert "等待下次签到" in str(log)
+        assert "服务正在关闭" in str(log)
+        assert log["lines"][-1].endswith("任务已停止")
+        assert starts == ["daily"]
+        new_task = client.post("/api/v1/tasks", json=payload)
+        assert new_task.status_code == 201
+        assert new_task.json()["id"] != task["id"]
+        assert client.get(path + "/logs").json() == log
+    assert starts == ["daily", "daily"]
+
+
 def test_run_once_returns_accepted_and_completed_result(api_settings, monkeypatch):
     async def fake_run(_self, spec, _stop_event):
         return {"task": spec.task_name}
@@ -328,6 +368,10 @@ def test_large_schedule_batch_is_submitted_to_task_manager(api_settings, monkeyp
 
     assert response.status_code == 202
     assert response.json()["task_name"] == "schedule-messages"
+    with TestClient(create_app(api_settings), headers=AUTH) as client:
+        record = client.get(f"/api/v1/tasks/{response.json()['id']}").json()
+        assert record["result"] is None
+        assert b"hello" not in (api_settings.workdir / "data.sqlite3").read_bytes()
 
 
 def test_actions_create_worker_inside_request_loop(api_settings, monkeypatch):

@@ -580,8 +580,10 @@ class BaseUserWorker(Generic[ConfigT]):
         loop: Optional[asyncio.AbstractEventLoop] = None,
         interactive: bool = True,
         fresh_session: bool = False,
+        on_progress: Callable[[str, str], None] | None = None,
     ):
         self.interactive = interactive
+        self.on_progress = on_progress
         self.task_name = task_name or "my_task"
         self._session_dir = pathlib.Path(session_dir)
         self._account = account
@@ -764,6 +766,8 @@ class BaseUserWorker(Generic[ConfigT]):
     ):
         """只向控制台发送显式选择的进度，动作参数和异常详情留在本机。"""
         self.log(diagnostic or message, level=level)
+        if self.on_progress is not None:
+            self.on_progress(level, message)
         if self.sign_progress is not None:
             self.sign_progress(self._account, self.task_name, level, message)
 
@@ -2036,7 +2040,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 )
                 await asyncio.sleep(0.1)
                 print_to_user(f"已配置次数：{n + 1}")
-        self.log(f"已配置定时发送消息，次数{next_times}")
+        self.log_progress(f"已配置定时发送消息，次数{next_times}")
         return results
 
     async def get_schedule_messages(self, chat_id: Union[int, str]):
@@ -2264,7 +2268,10 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
         for match_cfg in self.config.match_cfgs:
             if not match_cfg.match(message):
                 continue
-            self.log(f"匹配到监控项：{match_cfg}")
+            self.log_progress(
+                f"聊天 {message.chat.id} 匹配到监控项",
+                diagnostic=f"匹配到监控项：{match_cfg}",
+            )
             await self.forward_to_external(match_cfg, message)
             try:
                 send_text = await self.get_send_text(match_cfg, message)
@@ -2324,7 +2331,7 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
             )
             async with self.client_session():
                 async with self.registered_handlers(handler):
-                    self.log("开始监控...")
+                    self.log_progress("开始监控...")
                     await self.wait_until_stopped(stop_event)
 
 

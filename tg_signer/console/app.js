@@ -221,7 +221,12 @@ function taskIdentity(task) {
     text.append(element("span", { className: "task-result" },
       `签到成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`));
   }
-  return element("span", { className: "task-identity" }, kindMark(task.kind), text);
+  return element("button", {
+    type: "button",
+    className: "task-identity",
+    "aria-haspopup": "dialog",
+    "aria-label": `查看 ${task.task_name} 的运行日志，账户 ${task.account}，任务 ${task.id.slice(0, 10)}`,
+  }, kindMark(task.kind), text);
 }
 
 function updateTaskMetrics() {
@@ -249,7 +254,7 @@ function renderRecentTasks() {
   const rows = state.tasks.slice(0, 5).map((task) =>
     element(
       "div",
-      { className: "task-row" },
+      { className: "task-row", onClick: () => openTaskLog(task) },
       taskIdentity(task),
       statusBadge(task),
     ),
@@ -289,15 +294,27 @@ function renderTaskTable() {
           {
             className: "table-action",
             type: "button",
-            onClick: () => stopTask(task),
+            onClick: (event) => {
+              event.stopPropagation();
+              stopTask(task);
+            },
           },
           task.status === "stopping" ? "停止中" : "停止",
         ),
       );
+    } else if (task.mode === "persistent") {
+      actionCell.append(element("button", {
+        className: "table-action restart-task",
+        type: "button",
+        onClick: (event) => {
+          event.stopPropagation();
+          openTaskDialog(false, task.task_name, task);
+        },
+      }, "重新启动"));
     }
     return element(
       "tr",
-      {},
+      { onClick: () => openTaskLog(task) },
       nameCell,
       element("td", {}, `${task.kind} / ${task.mode === "one_shot" ? "一次性" : "持久"}`),
       element("td", {}, task.account),
@@ -641,6 +658,65 @@ function renderLogOptions() {
   select.disabled = !state.logs.length;
 }
 
+function renderLog(view, lines, empty, followEnd) {
+  const follow = followEnd || view.scrollHeight - view.scrollTop - view.clientHeight < 32;
+  const content = lines.length ? lines.join("\n") : empty;
+  if (view.textContent !== content) view.textContent = content;
+  if (follow) view.scrollTop = view.scrollHeight;
+}
+
+const taskLogDialog = $("#task-log-dialog");
+let logTask = null;
+
+function renderTaskLogInfo(task) {
+  $("#task-log-status").replaceChildren(statusBadge(task));
+  $("#task-log-info").textContent = [
+    task.account, task.kind, task.mode === "one_shot" ? "一次性" : "持久",
+    task.id.slice(0, 10), `${formatTime(task.started_at)} 开始`,
+    ...(task.finished_at ? [`${formatTime(task.finished_at)} 结束`] : []),
+  ].join(" · ");
+  $("#task-log-auto").disabled = !ACTIVE_STATUSES.has(task.status);
+}
+
+function openTaskLog(task) {
+  logTask = { ...task };
+  $("#task-log-title").textContent = `${task.task_name} · 运行日志`;
+  renderTaskLogInfo(task);
+  $("#task-log-view").textContent = "正在读取日志…";
+  $("#task-log-hint").textContent = "";
+  taskLogDialog.showModal();
+  loadTaskLog(true);
+}
+
+async function loadTaskLog(initial = false) {
+  const task = logTask;
+  const path = `/api/v1/tasks/${encodeURIComponent(task.id)}`;
+  const refresh = $("#task-log-refresh");
+  refresh.disabled = true;
+  try {
+    const log = await api(`${path}/logs`);
+    if (logTask !== task) return;
+    // 日志可能先于任务列表进入终态，签到结果和结束时间以本次任务详情为准。
+    if (ACTIVE_STATUSES.has(task.status) && !ACTIVE_STATUSES.has(log.status)) {
+      const finished = await api(path);
+      if (logTask !== task) return;
+      Object.assign(task, finished);
+    }
+    renderTaskLogInfo({ ...task, status: log.status });
+    renderLog($("#task-log-view"), log.lines, "暂无运行日志", initial);
+    $("#task-log-hint").textContent = `最近 ${log.lines.length} 条 · 最多保留 500 条`;
+  } catch (error) {
+    if (logTask !== task) return;
+    if (error.status === 401) taskLogDialog.close();
+    if (initial) $("#task-log-view").textContent = "";
+    if (error.status === 404) $("#task-log-auto").disabled = true;
+    $("#task-log-hint").textContent = error.status === 404
+      ? "未找到该任务的运行记录。" : errorMessage(error);
+  } finally {
+    if (logTask === task) refresh.disabled = false;
+  }
+}
+
 async function loadSelectedLog(silent = false) {
   if (!state.selectedLog) {
     $("#log-view").textContent = "暂无日志";
@@ -649,12 +725,8 @@ async function loadSelectedLog(silent = false) {
   try {
     const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=500`);
     if (log.name !== state.selectedLog) return;
-    const view = $("#log-view");
-    const follow = !silent || view.scrollHeight - view.scrollTop - view.clientHeight < 32;
     const empty = log.name === "signer.log" ? "暂无签到日志，启动签到任务后会显示执行进度。" : "暂无任务状态变化";
-    const content = log.lines.length ? log.lines.join("\n") : empty;
-    if (view.textContent !== content) view.textContent = content;
-    if (follow) view.scrollTop = view.scrollHeight;
+    renderLog($("#log-view"), log.lines, empty, !silent);
     if (!silent) setUpdated();
   } catch (error) {
     if (!silent) toast(errorMessage(error), true);
@@ -770,7 +842,7 @@ async function loadFolders(refresh = false, preferred = "") {
   const select = $("#task-folder");
   const hint = $("#folder-help");
   const button = $("#reload-folders");
-  const previous = refresh ? select.value : preferred;
+  let previous = refresh ? select.value : preferred || "";
   if (!refresh) {
     replaceChildren(select, [recentOption()]);
     syncDialogCount();
@@ -791,6 +863,11 @@ async function loadFolders(refresh = false, preferred = "") {
     if (requestId !== folderRequest) return;
     const { folders, updated_at: updatedAt } = snapshot;
     const options = folderOptions(folders);
+    // CLI 启动的历史任务也可以按名称指定 Folder。
+    if (previous && !options.some((option) => option.value === previous)) {
+      const matches = folders.filter((folder) => folder.name === previous);
+      if (matches.length === 1) previous = String(matches[0].id);
+    }
     const missing = previous && !options.some((option) => option.value === previous && !option.disabled);
     const choices = [recentOption(), ...options];
     if (missing) choices.unshift(element("option", { value: "unavailable", disabled: true }, "请重新选择 Folder"));
@@ -985,11 +1062,18 @@ async function loadAccounts(discovery) {
   try {
     const data = await api("/api/v1/accounts");
     populateAccounts(select, data);
-    if (discovery && data.accounts.includes(discovery.account)) select.value = discovery.account;
     if (!data.accounts.length) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
+    } else if (discovery && data.accounts.includes(discovery.account)) {
+      select.value = discovery.account;
+    } else if (discovery) {
+      $("#account-help").textContent = `原账户「${discovery.account}」不可用，请确认当前账户。`;
+      if (!data.fixed) {
+        select.options.add(new Option("请重新选择账户", ""), 0);
+        select.value = "";
+      }
     }
-    await loadFolders(false, discovery?.folder);
+    await loadFolders(false, select.value === discovery?.account ? discovery.folder : "");
   } catch (error) {
     replaceChildren(select, [element("option", { value: "" }, "账户加载失败")]);
     $("#account-help").textContent = error.status === 404
@@ -1010,6 +1094,7 @@ async function launchConfig(oneShot) {
 async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   $("#task-form").reset();
   $("#task-mode").value = oneShot ? "one_shot" : "persistent";
+  $("#task-kind").value = discovery?.kind ?? "signer";
   $("#task-form-error").textContent = "";
   try {
     await Promise.all([loadAccounts(discovery), loadConfigNames("signer"), loadConfigNames("monitor")]);
@@ -1018,6 +1103,7 @@ async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   }
   updateTaskForm();
   $("#task-name").value = name;
+  if (discovery?.num_of_dialogs) $("#task-dialog-count").value = discovery.num_of_dialogs;
   $("#task-dialog").showModal();
 }
 
@@ -1082,6 +1168,9 @@ function switchActivity(name) {
 }
 
 function bindEvents() {
+  $(".dialog-close", taskLogDialog).onclick = () => taskLogDialog.close();
+  taskLogDialog.onclose = () => { logTask = null; };
+  $("#task-log-refresh").onclick = () => loadTaskLog();
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.page)));
   $$('[data-go-page]').forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.goPage)));
   $("#refresh-page").addEventListener("click", () => {
@@ -1213,10 +1302,12 @@ async function bootstrap() {
   }, 2500);
 
   window.setInterval(() => {
+    if (!state.authenticated || document.hidden) return;
+    if (logTask && $("#task-log-auto").checked && !$("#task-log-auto").disabled && !$("#task-log-refresh").disabled) {
+      loadTaskLog();
+    }
     if (
-      state.authenticated
-      && !document.hidden
-      && state.page === "activity"
+      state.page === "activity"
       && $("#activity-logs").classList.contains("is-active")
       && $("#log-auto-refresh").checked
     ) {

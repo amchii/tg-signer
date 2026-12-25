@@ -1,8 +1,10 @@
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +27,7 @@ CONFIG_META: dict[ConfigKind, tuple[str, type[BaseJSONConfig]]] = {
     "monitor": ("monitors", MonitorConfig),
 }
 MAX_LOG_TAIL = 2_000
+MAX_RUN_LOG_TAIL = 500
 
 
 @dataclass(frozen=True)
@@ -390,13 +393,66 @@ def load_sign_records(workdir: Path | str) -> list[SignRecord]:
 class ConsoleLog:
     """每个服务实例独立的有界日志，禁止转发原始诊断日志。"""
 
-    def __init__(self):
-        self._lines: deque[str] = deque(maxlen=MAX_LOG_TAIL)
+    def __init__(self, capacity: int = MAX_LOG_TAIL):
+        self._lines: deque[str] = deque(maxlen=capacity)
 
     def tail(self, limit: int) -> list[str]:
         if not 1 <= limit <= MAX_LOG_TAIL:
             raise ValueError(f"tail 必须在 1..{MAX_LOG_TAIL} 之间")
         return list(self._lines)[-limit:]
+
+
+class RunLog(ConsoleLog):
+    """与单次任务一起创建、清理，只接收可在控制台展示的事件。"""
+
+    def __init__(self, lines: Iterable[str] = ()):
+        super().__init__(MAX_RUN_LOG_TAIL)
+        self._lines.extend(lines)
+
+    def record(self, level: str, message: str) -> None:
+        now = datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
+        line = f"{now} [{level}] {message}"
+        self._lines.append(" ".join(line.splitlines())[:1500])
+
+
+class TaskHistoryStore:
+    """只保存已结束的运行记录，和签到记录共用数据库，独立管理表。"""
+
+    def __init__(self, workdir: Path):
+        self.path = get_workdir(workdir, create=True) / SignRecordStore.DB_FILENAME
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS task_runs (
+                    id TEXT PRIMARY KEY,
+                    finished_at TEXT NOT NULL,
+                    snapshot TEXT NOT NULL
+                )"""
+            )
+
+    def save(self, snapshot: dict[str, Any], limit: int) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "INSERT INTO task_runs (id, finished_at, snapshot) VALUES (?, ?, ?)",
+                (
+                    snapshot["id"],
+                    snapshot["finished_at"],
+                    json.dumps(snapshot, ensure_ascii=False),
+                ),
+            )
+            db.execute(
+                """DELETE FROM task_runs WHERE id IN (
+                    SELECT id FROM task_runs ORDER BY finished_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                )""",
+                (limit,),
+            )
+
+    def recent(self, limit: int) -> list[dict[str, Any]]:
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT snapshot FROM task_runs ORDER BY finished_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            )
+            return [json.loads(row[0]) for row in rows]
 
 
 class TaskLog(ConsoleLog):

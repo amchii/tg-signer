@@ -14,6 +14,7 @@ from tg_signer.core import UserSigner
 from tg_signer.locks import LockUnavailableError
 from tg_signer.services import (
     MAX_LOG_TAIL,
+    MAX_RUN_LOG_TAIL,
     AccountCache,
     ChatSnapshot,
     ConfigKind,
@@ -57,6 +58,7 @@ from .schemas import (
     SessionImportRequest,
     SignRecordResponse,
     TaskCreateRequest,
+    TaskLogResponse,
     TaskResponse,
     UserResponse,
 )
@@ -486,13 +488,28 @@ async def start_task(payload: TaskCreateRequest, request: Request):
     return _task_response(task)
 
 
-@api_router.get("/tasks/{task_id}", response_model=TaskResponse)
-async def get_task(task_id: str, request: Request):
+async def _get_task(request: Request, task_id: str) -> ManagedTask:
     try:
-        task = await _manager(request).get(task_id)
+        return await _manager(request).get(task_id)
     except TaskNotFoundError:
         raise ApiError(404, "task_not_found", f"任务不存在: {task_id}")
-    return _task_response(task)
+
+
+@api_router.get("/tasks/{task_id}", response_model=TaskResponse)
+async def get_task(task_id: str, request: Request):
+    return _task_response(await _get_task(request, task_id))
+
+
+@api_router.get("/tasks/{task_id}/logs", response_model=TaskLogResponse)
+async def task_logs(
+    task_id: str,
+    request: Request,
+    tail: int = Query(default=MAX_RUN_LOG_TAIL, ge=1, le=MAX_RUN_LOG_TAIL),
+):
+    task = await _get_task(request, task_id)
+    return TaskLogResponse(
+        task_id=task.id, status=task.status, lines=task.log.tail(tail)
+    )
 
 
 @api_router.post("/tasks/{task_id}/stop", response_model=TaskResponse)

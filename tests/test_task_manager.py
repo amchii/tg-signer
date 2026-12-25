@@ -1,8 +1,10 @@
 import asyncio
+import sqlite3
 from datetime import timedelta
 
 import pytest
 
+from tg_signer.services import TaskHistoryStore
 from tg_signer.task_manager import (
     TaskConflictError,
     TaskManager,
@@ -174,6 +176,40 @@ async def test_stop_timeout_also_bounds_cancellation_cleanup():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cooperative", [True, False])
+async def test_slow_history_does_not_cancel_stops_or_block_restart(
+    tmp_path, cooperative
+):
+    async def runner(_spec, stop_event):
+        await (stop_event if cooperative else asyncio.Event()).wait()
+
+    history = TaskHistoryStore(tmp_path)
+    manager = TaskManager(runner, stop_timeout=0.05, history=history)
+    tasks = [
+        await manager.start(TaskSpec("signer", "persistent", name, "acct"))
+        for name in ("first", "second")
+    ]
+    db = sqlite3.connect(history.path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        stopped = await asyncio.wait_for(
+            asyncio.gather(*(manager.stop(task.id) for task in tasks)), timeout=1
+        )
+        assert all(task.status == "stopped" for task in stopped)
+        restarted = await asyncio.wait_for(manager.start(tasks[1].spec), timeout=1)
+        assert restarted.id != tasks[1].id
+    finally:
+        db.close()
+        await manager.shutdown()
+
+    assert {row["id"] for row in history.recent(3)} == {
+        tasks[0].id,
+        tasks[1].id,
+        restarted.id,
+    }
+
+
+@pytest.mark.asyncio
 async def test_shutdown_stops_all_active_tasks():
     async def runner(_spec, stop_event):
         await stop_event.wait()
@@ -199,7 +235,7 @@ async def test_shutdown_stops_all_active_tasks():
 
 
 @pytest.mark.asyncio
-async def test_terminal_task_retention_is_bounded():
+async def test_terminal_task_retention_is_bounded(tmp_path):
     async def runner(spec, _stop_event):
         return spec.task_name
 
@@ -207,6 +243,7 @@ async def test_terminal_task_retention_is_bounded():
         runner,
         retention=timedelta(days=1),
         max_terminal_tasks=1,
+        history=TaskHistoryStore(tmp_path),
     )
     first = await manager.start(TaskSpec("signer", "one_shot", "first", "acct"))
     await first.asyncio_task
@@ -218,6 +255,8 @@ async def test_terminal_task_retention_is_bounded():
     assert [task.id for task in listed] == [second.id]
     with pytest.raises(TaskNotFoundError):
         await manager.get(first.id)
+    restored = TaskManager(runner, history=TaskHistoryStore(tmp_path))
+    assert [task.id for task in await restored.list()] == [second.id]
 
 
 @pytest.mark.asyncio

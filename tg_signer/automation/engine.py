@@ -209,7 +209,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     # timer trigger 统一由轮询调度循环驱动。
                     timer_task = asyncio.create_task(self.timer_loop())
                     try:
-                        self.log("开始自动化运行...")
+                        self.log_progress("开始自动化运行...")
                         await self.wait_until_stopped(stop_event)
                     finally:
                         for task in [*startup_tasks, timer_task]:
@@ -496,7 +496,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     async def _run_rule(self, rule: RuleConfig, event: Event) -> None:
         # 规则级变量 = 配置初始变量 + 持久化状态变量（后者覆盖前者）。
         ctx_vars = {**rule.vars, **self.state.get_rule_vars(rule.id)}
-        self.log(
+        self.log_progress(
             f"开始执行规则: rule={rule.id}, trigger={event.trigger_id}, type={event.type}",
             level="DEBUG",
         )
@@ -524,8 +524,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     level="DEBUG",
                 )
             except Exception as exc:  # noqa: BLE001
-                self.log(
-                    f"handler执行失败: {handler_cfg.handler} ({exc})", level="ERROR"
+                self.log_progress(
+                    f"规则 {rule.id} 的 handler {handler_cfg.handler} 执行失败",
+                    level="ERROR",
+                    diagnostic=f"handler执行失败: {handler_cfg.handler} ({exc})",
                 )
                 break
             if result in {"stop", "defer"}:

@@ -544,6 +544,31 @@ a:focus-visible {
   gap: 12px;
   align-items: center;
   min-width: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.task-identity > span:last-child {
+  min-width: 0;
+}
+
+.task-row,
+#task-table-body tr {
+  cursor: pointer;
+}
+
+.task-row:hover .task-name,
+#task-table-body tr:hover .task-name,
+.task-identity:focus-visible .task-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#task-table-body tr:hover {
+  background: #f0f4ed;
 }
 
 .kind-mark {
@@ -571,6 +596,7 @@ a:focus-visible {
 .task-name {
   font-size: 13px;
   font-weight: 700;
+  color: var(--green);
 }
 
 .task-subtitle {
@@ -764,6 +790,12 @@ tbody tr:last-child td {
   background: transparent;
   border: 1px solid #e7c5bf;
   border-radius: 6px;
+}
+
+.restart-task {
+  color: var(--green);
+  border-color: #bfd4c3;
+  white-space: nowrap;
 }
 
 .task-result,
@@ -1302,6 +1334,40 @@ tbody tr:last-child td {
 .task-dialog::backdrop {
   background: rgb(14 32 24 / 66%);
   backdrop-filter: blur(4px);
+}
+
+#task-log-dialog {
+  width: min(900px, calc(100% - 28px));
+  overflow-wrap: anywhere;
+}
+
+#task-log-dialog .dialog-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding-block: 16px;
+}
+
+#task-log-view {
+  height: min(50vh, 520px);
+  min-height: 150px;
+  font-size: 12px;
+}
+
+.task-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.task-log-meta .checkbox {
+  font-size: inherit;
+}
+
+#task-log-hint {
+  margin-right: auto;
 }
 
 .dialog-header,

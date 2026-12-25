@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from tg_signer import __version__
 from tg_signer.core import WorkerError
 from tg_signer.locks import server_instance_lock
-from tg_signer.services import SignLog
+from tg_signer.services import SignLog, TaskHistoryStore
 from tg_signer.task_manager import TaskManager, WorkerRuntime
 
 from .login import LoginManager
@@ -68,7 +68,11 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 session_string=settings.session_string,
                 in_memory=settings.in_memory,
             )
-            manager = TaskManager(runtime.run, stop_timeout=settings.stop_timeout)
+            manager = TaskManager(
+                runtime.run,
+                stop_timeout=settings.stop_timeout,
+                history=TaskHistoryStore(settings.workdir),
+            )
             app.state.api_token = token
             app.state.api_token_path = token_path
             app.state.task_manager = manager

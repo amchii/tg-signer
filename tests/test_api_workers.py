@@ -122,6 +122,8 @@ def test_missing_folder_warns_and_runs_configured_chat_only(
         assert task["error"] is None
         lines = client.get("/api/v1/logs/signer.log").json()["lines"]
         assert any("WARNING" in line and "Missing" in line for line in lines)
+        run_log = client.get(f"/api/v1/tasks/{task['id']}/logs").json()
+        assert any(task["warning"] in line for line in run_log["lines"])
         queries = telegram_server.queries[before:]
         assert not any(
             isinstance(q, raw.functions.messages.GetDialogs) for q in queries
@@ -203,10 +205,24 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
             pytest.fail("共享会话任务未就绪")
         (app,) = core._CLIENT_INSTANCES.values()
         assert core._CLIENT_REFS[app.key] == 3
+        for kind, marker in {
+            "signer": "下次运行时间",
+            "monitor": "开始监控",
+            "automation": "开始自动化运行",
+        }.items():
+            log = client.get(f"/api/v1/tasks/{ids[kind]}/logs").json()
+            assert log["status"] == "running"
+            assert any(marker in line for line in log["lines"])
+            if kind != "signer":
+                assert not any("下次运行时间" in line for line in log["lines"])
         assert (
             client.post(f"/api/v1/tasks/{ids['monitor']}/stop").json()["status"]
             == "stopped"
         )
+        stopped = client.get(f"/api/v1/tasks/{ids['monitor']}/logs?tail=1").json()
+        assert stopped["status"] == "stopped"
+        assert len(stopped["lines"]) == 1
+        assert "任务已停止" in stopped["lines"][0]
         assert len(app.dispatcher.groups) == 1
     assert not app.dispatcher.groups
     assert not core._CLIENT_REFS[app.key]
@@ -231,6 +247,9 @@ def test_task_error_hides_internal_details(settings, monkeypatch):
         assert "签到任务失败" in progress
         assert "test-credential" not in progress
         assert str(settings.session_dir) not in progress
+        run_log = client.get(f"/api/v1/tasks/{task['id']}/logs").json()
+        assert task["error"] in run_log["lines"][-1]
+        assert "test-credential" not in str(run_log)
         response = client.post(
             "/api/v1/actions/run-once",
             json={"task_name": "daily", "session_string": "test-credential"},
@@ -604,6 +623,42 @@ def test_discover_folders_and_run_by_id(settings, telegram_server):
         assert run_once(client, folder="7")["status"] == "completed"
         assert run_once(client, folder="8")["status"] == "failed"
     assert not SESSION_LEASES._states
+
+
+def test_task_logs_are_isolated_across_runs_of_same_config(settings):
+    app = create_app(settings)
+    with TestClient(app) as client:
+        assert client.get("/api/v1/tasks/unknown/logs").status_code == 401
+        client.headers.update(AUTH)
+        assert client.get("/api/v1/tasks/unknown/logs").status_code == 404
+        configure(client, CHAT, action=SendTextAction(text="private-body"))
+        first = run_once(client)
+        configure(client, "@bad")
+        second = run_once(client)
+
+        path = f"/api/v1/tasks/{first['id']}/logs"
+        log = client.get(path).json()
+        assert log["task_id"] == first["id"]
+        assert log["status"] == "completed"
+        assert "正在启动任务" in log["lines"][0]
+        assert "任务已完成" in log["lines"][-1]
+        assert "本轮签到成功 1/1" in str(log)
+        assert "@bad" not in str(log)
+        assert "private-body" not in str(log)
+        assert client.get(path + "?tail=2").json()["lines"] == log["lines"][-2:]
+        assert client.get(path + "?tail=501").status_code == 422
+        assert client.get(path + "?tail=0").status_code == 422
+        failed = client.get(f"/api/v1/tasks/{second['id']}/logs").json()
+        assert failed["status"] == "failed"
+        assert "@bad" in str(failed)
+        assert str(CHAT) not in str(failed)
+        assert second["error"] in failed["lines"][-1]
+        assert "lines" not in client.get("/api/v1/tasks").text
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get(path).json() == log
+        assert client.get(f"/api/v1/tasks/{second['id']}/logs").json() == failed
+        assert client.get("/api/v1/tasks").json() == [second, first]
+        assert client.get("/api/v1/logs/signer.log").json()["lines"] == []
 
 
 def test_sign_log_contains_progress_without_diagnostics(settings, telegram_server):

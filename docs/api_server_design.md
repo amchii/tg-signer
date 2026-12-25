@@ -28,7 +28,7 @@
 | --- | --- |
 | 现有 CLI | 保持直接调用 Python 业务能力，不强制经过 HTTP |
 | Web / Server CLI | 作为 FastAPI 客户端，通过 `/api/v1/*` 控制服务 |
-| 任务状态 | 进程内存保存；持续任务运行到停止或 Server 退出 |
+| 任务状态 | 运行中的任务由进程管理，终态和单次运行日志写入 SQLite |
 | Telegram Client | 同进程共享，跨进程使用 Session Lease 排他 |
 | Server 并发 | 一个 workdir 一个 Server，Uvicorn 固定单 worker |
 | 安全 | 默认 loopback，业务 API 始终要求 Token |
@@ -236,7 +236,7 @@ async with httpx2.AsyncClient(base_url=api_url) as client:
 
 ### 6.1 数据模型
 
-第一阶段使用简单的内存任务表：
+服务启动时从 SQLite 加载历史记录，运行中的任务由内存任务表管理。
 
 ```python
 @dataclass
@@ -277,7 +277,7 @@ class TaskManager:
 - 任务异常写入 `failed/error`，不能因后台异常导致 Server 退出；API 只返回清理后的
   错误信息，完整 traceback 仅写本机诊断日志。创建签到 Worker 时失败也会写入脱敏的签到日志。
 - `asyncio.Task` 的 done callback 负责写入终态、结束时间和可序列化结果。
-- 终态只保留最近 200 项且最长保留 24 小时，防止内存任务表持续增长。
+- 按结束时间保留最近 200 项终态记录，每项最多 500 条日志，无 24 小时过期限制。
 - FastAPI lifespan 关闭时调用 `TaskManager.shutdown()`。
 - 持续任务和异步一次性任务由 `TaskManager` 创建，不使用 FastAPI
   `BackgroundTasks`。
@@ -324,13 +324,16 @@ class TaskManager:
 - monitor。
 - automation。
 
-第一阶段中，“持续”只表示任务运行到用户显式停止或 Server 退出。任务定义和运行
-状态均保存在内存中，Server 重启后由用户或部署脚本重新调用启动接口，不提供
-`restore_on_restart` 参数。
+持续任务运行到用户停止或 Server 退出。正常关闭时，`TaskManager.shutdown()` 停止活跃任务，
+并在各任务结束时写入历史。进程被强制终止时，未结束的任务可能没有历史记录。
 
-跨重启自动恢复属于后续独立能力。确有需求时再增加 `ManagedTaskStore`，将期望运行
-状态写入 SQLite；不要把运行中的 `asyncio.Task` 或瞬时状态持久化，也不要把相关
-表塞入 `SignRecordStore` 的职责范围。
+`TaskHistoryStore` 管理工作目录中 `data.sqlite3` 的 `task_runs` 表。记录包含任务 ID、
+启动参数、起止时间、终态、签到汇总、警告、脱敏错误和单次运行日志。不会保存
+`asyncio.Task`、会话凭据、定时消息正文或原始响应。全局日志仍只保存在内存中。
+
+历史记录不占用活跃任务的唯一键。重启服务只读取记录，不创建 Worker 或连接 Telegram。
+控制台的「重新启动」会预填持久任务的启动表单，确认后向现有启动接口提交请求，
+生成新的任务 ID 并使用当前配置。
 
 ## 7. Worker 生命周期改造
 
@@ -470,6 +473,7 @@ Folder 发现共用此缓存。无后台刷新或强制过期。Telegram 查询�
 GET    /api/v1/tasks
 POST   /api/v1/tasks
 GET    /api/v1/tasks/{task_id}
+GET    /api/v1/tasks/{task_id}/logs?tail=500
 POST   /api/v1/tasks/{task_id}/stop
 ```
 
@@ -535,11 +539,15 @@ tg-signer --workdir .signer serve
 
 日志接口要求：
 
+- `GET /api/v1/tasks/{task_id}/logs` 返回 `task_id`、`status` 和按发生顺序排列的 `lines`。
+  每次运行单独保留最近 500 条状态变化、业务进度和脱敏错误，`tail` 范围为 1 到 500，
+  默认 500。历史记录被清理后返回 404。任务列表不携带日志内容。
+- 控制台从任务列表或概览打开单次运行日志，默认每 4 秒刷新。任务结束或关闭弹窗后停止轮询。
 - 每个服务实例在内存中分别保存最近 2,000 条签到进度和任务状态，重启时清空。
 - `signer.log` 仅接收托管签到 Worker 主动上报的业务进度，包含时间、级别、账户、任务、
   聊天、动作类型、汇总与下次执行时间。动作正文、收到的消息和原始异常不进入此日志。
 - `tasks.log` 记录 UTC 时间、任务 ID、类型、模式和状态。
-- `tail` 取值范围为 1 到 2,000，默认 200。其他日志名返回 404。
+- 全局日志接口的 `tail` 取值范围为 1 到 2,000，默认 200。其他日志名返回 404。
 - 原始诊断日志只供本机排查，API 不枚举或读取磁盘文件，即使存在同名文件。
 
 ## 10. 进程冲突处理

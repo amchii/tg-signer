@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 from .core import SignResult, WorkerError
 from .locks import LockUnavailableError
-from .services import SignLog, TaskLog
+from .services import MAX_RUN_LOG_TAIL, RunLog, SignLog, TaskHistoryStore, TaskLog
 
 TaskKind = Literal["signer", "monitor", "automation"]
 TaskMode = Literal["one_shot", "persistent"]
@@ -21,6 +22,14 @@ TaskStatus = Literal[
     "failed",
 ]
 TERMINAL_STATUSES: set[TaskStatus] = {"completed", "stopped", "failed"}
+STATUS_MESSAGES = {
+    "starting": "正在启动任务",
+    "running": "任务运行中",
+    "stopping": "正在停止任务",
+    "completed": "任务已完成",
+    "stopped": "任务已停止",
+    "failed": "任务执行失败",
+}
 
 logger = logging.getLogger("tg-signer")
 
@@ -49,6 +58,9 @@ class TaskSpec:
     on_folder_warning: Callable[[str], None] | None = field(
         default=None, repr=False, compare=False
     )
+    on_progress: Callable[[str, str], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def active_key(self) -> tuple[TaskKind, str, str]:
@@ -67,6 +79,7 @@ class ManagedTask:
     result: Any = None
     error: str | None = None
     warning: str | None = None
+    log: RunLog = field(default_factory=RunLog, repr=False)
 
     def set_warning(self, message: str) -> None:
         self.warning = message
@@ -92,6 +105,28 @@ class ManagedTask:
             "warning": self.warning,
         }
 
+    @classmethod
+    def from_history(cls, data: dict[str, Any]) -> "ManagedTask":
+        return cls(
+            id=data["id"],
+            spec=TaskSpec(
+                kind=data["kind"],
+                mode=data["mode"],
+                task_name=data["task_name"],
+                account=data["account"],
+                num_of_dialogs=data["num_of_dialogs"],
+                folder=data["folder"],
+            ),
+            status=data["status"],
+            stop_event=asyncio.Event(),
+            started_at=datetime.fromisoformat(data["started_at"]),
+            finished_at=datetime.fromisoformat(data["finished_at"]),
+            result=data["result"],
+            error=data["error"],
+            warning=data["warning"],
+            log=RunLog(data["lines"]),
+        )
+
 
 TaskRunner = Callable[[TaskSpec, asyncio.Event], Awaitable[Any]]
 
@@ -103,8 +138,9 @@ class TaskManager:
         *,
         stop_timeout: float = 10.0,
         cancel_timeout: float | None = None,
-        retention: timedelta = timedelta(hours=24),
+        retention: timedelta | None = None,
         max_terminal_tasks: int = 200,
+        history: TaskHistoryStore | None = None,
     ) -> None:
         self._runner = runner
         self._stop_timeout = stop_timeout
@@ -113,7 +149,12 @@ class TaskManager:
         )
         self._retention = retention
         self._max_terminal_tasks = max_terminal_tasks
+        self._history = history
+        self._history_writes: set[asyncio.Future[None]] = set()
         self._tasks: dict[str, ManagedTask] = {}
+        if history is not None:
+            for data in history.recent(max_terminal_tasks):
+                self._tasks[data["id"]] = ManagedTask.from_history(data)
         self._active_keys: dict[tuple[TaskKind, str, str], str] = {}
         self._lock = asyncio.Lock()
         self._shutting_down = False
@@ -121,6 +162,10 @@ class TaskManager:
 
     def _record_status(self, task: ManagedTask) -> None:
         self.task_log.record(task.id, task.spec.kind, task.spec.mode, task.status)
+        if task.status == "failed":
+            task.log.record("ERROR", task.error or STATUS_MESSAGES[task.status])
+        else:
+            task.log.record("INFO", STATUS_MESSAGES[task.status])
 
     async def start(self, spec: TaskSpec) -> ManagedTask:
         async with self._lock:
@@ -151,13 +196,14 @@ class TaskManager:
             return managed
 
     async def _run(self, managed: ManagedTask) -> None:
+        sign_summary = None
         try:
             if managed.stop_event.is_set():
                 managed.status = "stopped"
                 return
             managed.status = "running"
             self._record_status(managed)
-            spec = managed.spec
+            spec = replace(managed.spec, on_progress=managed.log.record)
             if spec.kind == "signer" and spec.folder is not None:
                 spec = replace(spec, on_folder_warning=managed.set_warning)
             managed.result = await self._runner(spec, managed.stop_event)
@@ -184,7 +230,8 @@ class TaskManager:
             managed.status = "stopped" if managed.stop_event.is_set() else "completed"
             if isinstance(managed.result, SignResult):
                 result = managed.result
-                managed.result = result.to_dict()
+                sign_summary = result.to_dict()
+                managed.result = sign_summary
                 if result.error and managed.status == "completed":
                     managed.status = "failed"
                     managed.error = result.error
@@ -193,6 +240,25 @@ class TaskManager:
             self._record_status(managed)
             async with self._lock:
                 self._active_keys.pop(managed.spec.active_key, None)
+            if self._history is not None:
+                # 只保留签到统计，定时消息的请求参数和返回值可能包含消息正文。
+                snapshot = managed.to_dict()
+                snapshot.update(
+                    started_at=managed.started_at.isoformat(),
+                    finished_at=managed.finished_at.isoformat(),
+                    result=sign_summary,
+                    lines=managed.log.tail(MAX_RUN_LOG_TAIL),
+                )
+                write = asyncio.get_running_loop().run_in_executor(
+                    None, self._history.save, snapshot, self._max_terminal_tasks
+                )
+                self._history_writes.add(write)
+                try:
+                    await write
+                except sqlite3.Error:
+                    logger.exception("无法保存任务历史: task_id=%s", managed.id)
+                finally:
+                    self._history_writes.discard(write)
 
     async def stop(self, task_id: str) -> ManagedTask:
         async with self._lock:
@@ -202,6 +268,8 @@ class TaskManager:
             if not managed.active:
                 return managed
             if not managed.stop_event.is_set():
+                if self._shutting_down:
+                    managed.log.record("INFO", "服务正在关闭")
                 managed.status = "stopping"
                 self._record_status(managed)
                 managed.stop_event.set()
@@ -215,6 +283,9 @@ class TaskManager:
                 timeout=self._stop_timeout,
             )
         except asyncio.TimeoutError:
+            # Worker 已退出时只剩历史写入，交给 shutdown 等待。
+            if not managed.active:
+                return managed
             asyncio_task.cancel()
             try:
                 await asyncio.wait_for(
@@ -222,8 +293,11 @@ class TaskManager:
                     timeout=self._cancel_timeout,
                 )
             except asyncio.TimeoutError as exc:
+                if not managed.active:
+                    return managed
                 message = f"任务取消清理超时: task_id={task_id}"
                 managed.error = message
+                managed.log.record("ERROR", message)
                 logger.error(message)
                 raise TaskStopTimeoutError(message) from exc
         return managed
@@ -260,6 +334,7 @@ class TaskManager:
             *(self.stop(task_id) for task_id in task_ids),
             return_exceptions=True,
         )
+        await asyncio.gather(*self._history_writes, return_exceptions=True)
 
     def _prune_locked(self) -> None:
         now = datetime.now(timezone.utc)
@@ -276,7 +351,10 @@ class TaskManager:
             task.id
             for index, task in enumerate(terminal)
             if index < self._max_terminal_tasks
-            and now - (task.finished_at or task.started_at) <= self._retention
+            and (
+                self._retention is None
+                or now - (task.finished_at or task.started_at) <= self._retention
+            )
         }
         for task in terminal:
             if task.id not in keep_ids:
@@ -307,6 +385,7 @@ class WorkerRuntime:
             "in_memory": self.in_memory,
             "loop": asyncio.get_running_loop(),
             "interactive": False,
+            "on_progress": spec.on_progress,
         }
         if spec.kind == "signer":
             from tg_signer.core import UserSigner

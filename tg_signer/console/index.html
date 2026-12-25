@@ -95,7 +95,7 @@
             <article class="metric-card">
               <span class="metric-label">最近失败</span>
               <strong id="metric-failed">—</strong>
-              <small>当前进程保留的失败任务</small>
+              <small>历史记录中的失败任务</small>
             </article>
             <article class="metric-card">
               <span class="metric-label">可用配置</span>
@@ -155,7 +155,7 @@
               <button type="button" data-filter="failed">失败</button>
               <button type="button" data-filter="finished">已结束</button>
             </div>
-            <p class="toolbar-note">任务状态保存在当前 Server 进程中</p>
+            <p class="toolbar-note">点击任务查看日志 · 保留最近 200 条已结束记录，服务重启后需手动启动</p>
           </div>
           <article class="panel table-panel">
             <div class="table-wrap">
@@ -300,6 +300,28 @@
         <small>默认 Token 文件：&lt;workdir&gt;/api.token</small>
       </form>
     </div>
+
+    <dialog class="task-dialog" id="task-log-dialog" aria-labelledby="task-log-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">TASK LOG</p>
+          <h2 id="task-log-title">运行日志</h2>
+        </div>
+        <button class="dialog-close" type="button" aria-label="关闭运行日志" autofocus>×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="task-log-meta">
+          <span id="task-log-status"></span>
+          <span id="task-log-info"></span>
+        </div>
+        <pre id="task-log-view" class="log-view" tabindex="0" aria-label="本次运行日志"></pre>
+        <div class="task-log-meta">
+          <span id="task-log-hint" role="status"></span>
+          <label class="checkbox"><input type="checkbox" id="task-log-auto" checked> 自动刷新</label>
+          <button type="button" class="button button-secondary button-small" id="task-log-refresh">刷新</button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog class="task-dialog" id="recent-chats-dialog" aria-labelledby="recent-chats-title">
       <div class="dialog-header">
