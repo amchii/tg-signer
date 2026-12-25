@@ -84,6 +84,12 @@ def test_console_and_static_assets_are_served_without_api_token(api_client):
     assert stylesheet.status_code == 200
     assert "text/css" in stylesheet.headers["content-type"]
 
+    logo = api_client.get("/console/logo.svg")
+    assert logo.status_code == 200
+    assert "image/svg+xml" in logo.headers["content-type"]
+    assert 'href="/console/logo.svg"' in console.text
+    assert 'src="/console/logo.svg"' in console.text
+
 
 def test_signer_schedule_validation(api_client):
     path = "/api/v1/configs/signer/daily"

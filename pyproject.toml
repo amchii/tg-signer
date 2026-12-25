@@ -64,7 +64,7 @@ version = { attr = "tg_signer.__version__" }
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
-tg_signer = ["console/*.html", "console/*.css", "console/*.js"]
+tg_signer = ["console/*.html", "console/*.css", "console/*.js", "console/*.svg"]
 
 [tool.ruff]
 line-length = 88

@@ -115,16 +115,8 @@ a:focus-visible {
 
 .brand-mark,
 .auth-mark {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--green-dark);
-  background: var(--lime);
-  border-radius: 12px 4px 12px 4px;
+  display: block;
+  flex: none;
 }
 
 .brand strong,

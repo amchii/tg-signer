@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#14221b">
     <title>tg-signer Console</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/console/logo.svg">
     <link rel="stylesheet" href="/console/app.css">
     <script type="module" src="/console/app.js"></script>
   </head>
@@ -14,7 +15,7 @@
     <div class="app-shell" hidden>
       <aside class="sidebar">
         <a class="brand" href="#/overview" aria-label="tg-signer Console 首页">
-          <span class="brand-mark" aria-hidden="true">tg</span>
+          <img class="brand-mark" src="/console/logo.svg" width="42" height="42" alt="">
           <span>
             <strong>tg-signer</strong>
             <small>LOCAL CONSOLE</small>
@@ -288,7 +289,7 @@
     <template id="auth-template">
       <div class="auth-layer" id="auth-layer" role="dialog" aria-modal="true" aria-labelledby="auth-title">
         <form class="auth-card" id="auth-form" autocomplete="off">
-          <span class="auth-mark">tg</span>
+          <img class="auth-mark" src="/console/logo.svg" width="42" height="42" alt="">
           <p class="eyebrow">LOCAL API ACCESS</p>
           <h1 id="auth-title">连接到 tg-signer</h1>
           <p>输入 API Token 以访问任务、配置与运行数据。</p>
