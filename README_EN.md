@@ -274,8 +274,13 @@ folder. **One-shot runs send real messages.** You can switch between the form an
 JSON for Signer. Monitor configuration uses JSON.
 
 The console also lets you stop tasks and view check-in records, cached user data
-and logs. The token is kept only in the current browser tab's
-`sessionStorage`. Automation configuration remains CLI-managed, while existing
+and logs. By default, the console keeps the token in the current tab's
+`sessionStorage`. Select “Remember Token in this browser” to save it in
+`localStorage` after a successful connection. The same browser will reconnect
+automatically when you reopen the same address. Use this only on a trusted
+personal device. Click “Change Token” to clear the saved token.
+
+Automation configuration remains CLI-managed, while existing
 automation tasks can be started from the console by entering their configuration
 name. The console is shipped as static assets and requires no Node.js runtime or
 separate frontend service.

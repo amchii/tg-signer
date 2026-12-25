@@ -113,22 +113,43 @@ function toast(message, isError = false) {
   window.setTimeout(() => node.remove(), 3600);
 }
 
+// 自动连接时不挂载密码表单，也不把已保存的 Token 回填到输入框。
+const TOKEN_KEY = "tg-signer-api-token";
+const authLayer = $("#auth-template").content.querySelector("#auth-layer");
+const tokenInput = $("#api-token", authLayer);
+const toggleToken = $("#toggle-token", authLayer);
+const rememberToken = $("#remember-token", authLayer);
+
+function clearSavedToken(token) {
+  for (const storage of [sessionStorage, localStorage]) {
+    if (token === undefined || storage.getItem(TOKEN_KEY) === token) storage.removeItem(TOKEN_KEY);
+  }
+}
+
 function showAuth(message = "") {
   state.authenticated = false;
-  $("#auth-error").textContent = message;
-  $("#auth-layer").hidden = false;
-  window.setTimeout(() => $("#api-token").focus(), 0);
+  $("#connecting").hidden = true;
+  $(".app-shell").hidden = true;
+  if (!authLayer.isConnected) document.body.append(authLayer);
+  $("#auth-error", authLayer).textContent = message;
+  tokenInput.focus();
 }
 
 function hideAuth() {
-  $("#auth-layer").hidden = true;
-  $("#auth-error").textContent = "";
+  tokenInput.value = "";
+  tokenInput.type = "password";
+  rememberToken.checked = false;
+  toggleToken.textContent = "显示";
+  authLayer.remove();
+  $("#connecting").hidden = true;
+  $(".app-shell").hidden = false;
 }
 
 async function api(path, options = {}) {
+  const token = state.token;
   const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
-  headers.set("Authorization", `Bearer ${state.token}`);
+  headers.set("Authorization", `Bearer ${token}`);
   let body = options.body;
   if (body !== undefined && !(body instanceof FormData) && typeof body !== "string") {
     headers.set("Content-Type", "application/json");
@@ -145,8 +166,10 @@ async function api(path, options = {}) {
   if (response.status === 204) return null;
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json") ? await response.json() : null;
-  if (response.status === 401) {
-    sessionStorage.removeItem("tg-signer-api-token");
+  if (response.status === 401 && token === state.token) {
+    // 其他标签页可能已保存了新的 Token。
+    clearSavedToken(token);
+    state.token = "";
     showAuth("Token 已失效或不正确，请重新输入。");
   }
   if (!response.ok) {
@@ -178,7 +201,7 @@ async function checkHealth() {
   }
 }
 
-async function connect(token) {
+async function connect(token, storage) {
   state.token = token.trim();
   if (!state.token) {
     showAuth("请输入 API Token。");
@@ -187,7 +210,10 @@ async function connect(token) {
   const tasks = await api("/api/v1/tasks");
   state.tasks = tasks;
   state.authenticated = true;
-  sessionStorage.setItem("tg-signer-api-token", state.token);
+  if (storage) {
+    clearSavedToken();
+    storage.setItem(TOKEN_KEY, state.token);
+  }
   hideAuth();
   await refreshPage();
 }
@@ -1243,26 +1269,24 @@ function bindEvents() {
   $("#change-token").addEventListener("click", () => {
     if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
     if (state.page === "configs") markConfigChangesDiscarded();
-    sessionStorage.removeItem("tg-signer-api-token");
+    clearSavedToken();
     state.token = "";
-    $("#api-token").value = "";
     showAuth();
   });
-  $("#toggle-token").addEventListener("click", () => {
-    const input = $("#api-token");
-    input.type = input.type === "password" ? "text" : "password";
-    $("#toggle-token").textContent = input.type === "password" ? "显示" : "隐藏";
+  toggleToken.addEventListener("click", () => {
+    tokenInput.type = tokenInput.type === "password" ? "text" : "password";
+    toggleToken.textContent = tokenInput.type === "password" ? "显示" : "隐藏";
   });
-  $("#auth-form").addEventListener("submit", async (event) => {
+  $("#auth-form", authLayer).addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = $("button[type='submit']", event.currentTarget);
-    button.disabled = true;
+    button.disabled = rememberToken.disabled = true;
     try {
-      await connect($("#api-token").value);
+      await connect(tokenInput.value, rememberToken.checked ? localStorage : sessionStorage);
     } catch (error) {
       showAuth(errorMessage(error));
     } finally {
-      button.disabled = false;
+      button.disabled = rememberToken.disabled = false;
     }
   });
   window.addEventListener("beforeunload", (event) => {
@@ -1274,10 +1298,8 @@ function bindEvents() {
 
 async function bootstrap() {
   bindEvents();
-  await checkHealth();
-  const savedToken = sessionStorage.getItem("tg-signer-api-token") || "";
+  const savedToken = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
   if (savedToken) {
-    $("#api-token").value = savedToken;
     try {
       await connect(savedToken);
     } catch (error) {

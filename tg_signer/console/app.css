@@ -1217,6 +1217,15 @@ tbody tr:last-child td {
   border-radius: 4px 10px 4px 10px;
 }
 
+#connecting {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  color: var(--ink-soft);
+  font-size: 14px;
+  animation: toast-in 180ms ease 300ms backwards;
+}
+
 .auth-layer {
   position: fixed;
   inset: 0;
@@ -1228,10 +1237,6 @@ tbody tr:last-child td {
     radial-gradient(circle at 75% 20%, rgb(201 242 109 / 12%), transparent 22rem),
     rgb(14 32 24 / 96%);
   backdrop-filter: blur(10px);
-}
-
-.auth-layer[hidden] {
-  display: none;
 }
 
 .auth-card {
@@ -1262,11 +1267,29 @@ tbody tr:last-child td {
   color: var(--ink-soft);
 }
 
-.auth-card > label {
+.auth-card > label[for="api-token"] {
   display: block;
   margin-bottom: 7px;
   font-size: 10px;
   font-weight: 700;
+}
+
+.auth-card .remember-token {
+  margin-top: 16px;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.remember-token input {
+  margin: 0;
+  accent-color: var(--green);
+}
+
+.auth-card > #remember-hint {
+  margin: 4px 0 0 20px;
+  font-size: 11px;
 }
 
 .token-field {

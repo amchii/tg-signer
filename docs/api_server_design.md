@@ -158,7 +158,7 @@ tg_signer/
   - API 请求、响应和错误模型。
 - `console/`
   - FastAPI 同源托管的静态管理页面。
-  - 使用 Bearer Token 调用 API；Token 仅保存在当前标签页的 `sessionStorage`。
+  - 使用 Bearer Token 调用 API。默认保存在当前标签页的 `sessionStorage`，可选择在此浏览器记住。
   - 对 API 返回的日志、配置名和错误信息使用文本节点渲染，避免 HTML 注入。
 - `services.py`
   - 从 `webui/data.py` 提取与 UI 无关的数据操作。
@@ -593,7 +593,9 @@ Telegram Client 的跨进程排他键与现有 Client 注册表一致：文件 s
 - 使用 `Authorization: Bearer <token>`，服务端用 `secrets.compare_digest()` 比较。
 - CORS 默认关闭；启用 Web 时只允许明确配置的来源。
 - `/console/` 静态外壳可以匿名加载，但所有业务数据仍通过要求 Bearer Token 的 API
-  获取。页面不把 Token 放入 URL 或持久化到 `localStorage`。
+  获取。页面不把 Token 放入 URL。仅在用户勾选「在此浏览器记住 Token」并验证成功后，
+  才将 Token 保存到同源的 `localStorage`。自动连接不回填输入框或改变保存方式。
+  「更换 Token」会清除当前标签页和浏览器的保存值，401 仅清除本次认证失败的 Token。
 - Console 静态响应设置 CSP、`Referrer-Policy: no-referrer` 和
   `X-Content-Type-Options: nosniff`。
 - `/docs` 和 `/openapi.json` 同样需要鉴权，或允许通过启动配置关闭。
