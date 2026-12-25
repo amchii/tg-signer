@@ -212,8 +212,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   $(".dialog-close", dialog).onclick = $("#cancel-chat").onclick = () => dialog.close();
   dialog.onclose = () => { request++; resetSelection(); };
 
-  return async (previous, callback) => {
-    const accounts = await api("/api/v1/accounts");
+  return async (accounts, previous, callback) => {
     populateAccounts(account, accounts);
     if (accounts.accounts.length === 1) account.value = accounts.accounts[0];
     if (accounts.accounts.includes(previous)) account.value = previous;

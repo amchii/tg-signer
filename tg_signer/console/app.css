@@ -102,12 +102,15 @@ a:focus-visible {
   pointer-events: none;
 }
 
+.app-shell a {
+  text-decoration: none;
+}
+
 .brand {
   display: flex;
   gap: 12px;
   align-items: center;
   color: inherit;
-  text-decoration: none;
 }
 
 .brand-mark,
@@ -663,7 +666,8 @@ a:focus-visible {
   border-top: 1px solid var(--line);
 }
 
-.quick-action:first-of-type {
+#first-account,
+#quick-run-once {
   border-top: 0;
 }
 
@@ -719,7 +723,9 @@ a:focus-visible {
   border-radius: 8px;
 }
 
-.segmented button {
+.segmented :is(button, a) {
+  display: inline-grid;
+  place-items: center;
   min-height: 30px;
   padding: 0 13px;
   font-size: 11px;
@@ -730,7 +736,7 @@ a:focus-visible {
   border-radius: 6px;
 }
 
-.segmented button.is-active {
+.segmented .is-active {
   color: var(--ink);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(31 43 35 / 7%);
@@ -741,7 +747,7 @@ a:focus-visible {
   width: 100%;
 }
 
-.segmented-fill button {
+.segmented-fill a {
   flex: 1;
 }
 

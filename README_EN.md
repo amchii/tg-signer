@@ -265,6 +265,11 @@ After startup, open the built-in console at:
 http://127.0.0.1:8080/console/
 ```
 
+Each console page has a bookmarkable address, such as `/console/#/tasks`,
+`/console/#/accounts`, `/console/#/configs/monitor` or `/console/#/activity/logs`.
+Reloading keeps the current page. Use the browser's Back and Forward buttons
+to revisit previous views.
+
 For your first check-in, connect with the same API token, sign in under Accounts
 and open Configs → Signer. Create a named configuration, choose a daily time or
 cron expression, select a chat and enter the message. Each chat can have a topic,

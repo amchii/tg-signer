@@ -214,8 +214,9 @@ async function connect(token, storage) {
     clearSavedToken();
     storage.setItem(TOKEN_KEY, state.token);
   }
+  updateTaskMetrics();
   hideAuth();
-  await refreshPage();
+  await followAddress(true);
 }
 
 function statusBadge(task) {
@@ -439,8 +440,15 @@ function markConfigChangesDiscarded() {
   updateDirtyState();
 }
 
+let configRequest = 0;
+// 切换页面、切换草稿或打开另一个弹窗时，之前的预填请求失效。
+let dialogRequest = 0;
+
 async function refreshConfigs(name = null) {
   if (name && !confirmDiscardConfigChanges()) return;
+  dialogRequest++;
+  const request = ++configRequest;
+  const kind = state.configKind;
   const layout = $(".config-layout");
   const errorPanel = $("#config-load-error");
   layout.inert = true;
@@ -450,12 +458,14 @@ async function refreshConfigs(name = null) {
   try {
     if (!name) {
       $("#config-list").replaceChildren();
-      const entries = await loadConfigNames(state.configKind);
+      const entries = await loadConfigNames(kind);
+      if (request !== configRequest) return;
       if (!entries.length) return newConfig(false);
       renderConfigList();
       name = entries.find((entry) => entry.name === state.selectedConfig)?.name ?? entries[0].name;
     }
-    const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`);
+    const entry = await api(`/api/v1/configs/${kind}/${encodeURIComponent(name)}`);
+    if (request !== configRequest) return;
     state.discovery = null;
     state.selectedConfig = name;
     $("#config-name").value = name;
@@ -468,6 +478,7 @@ async function refreshConfigs(name = null) {
     showEditor();
     renderConfigList();
   } catch (error) {
+    if (request !== configRequest) return;
     state.selectedConfig = null;
     state.discovery = null;
     state.originalConfigText = "";
@@ -479,13 +490,16 @@ async function refreshConfigs(name = null) {
     $("span", errorPanel).textContent = errorMessage(error);
     errorPanel.hidden = false;
   } finally {
-    layout.inert = false;
-    $("#config-name").disabled = false;
+    if (request === configRequest) {
+      layout.inert = false;
+      $("#config-name").disabled = false;
+    }
   }
 }
 
 function newConfig(confirmDiscard = true) {
   if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
+  dialogRequest++;
   state.discovery = null;
   state.selectedConfig = null;
   $("#config-name").value = "";
@@ -792,23 +806,61 @@ async function refreshPage() {
   }
 }
 
-function switchPage(page) {
-  if (!PAGE_META[page]) return;
-  if (page === state.page) return;
-  if (
-    state.page === "configs"
-    && !confirmDiscardConfigChanges()
-  ) return;
-  if (state.page === "configs") {
-    markConfigChangesDiscarded();
+const routes = new Set($$(".nav-item, .segmented a").map((link) => link.hash));
+let currentHash = "";
+let historyIndex = 0;
+
+async function followAddress(initial = false) {
+  if (!state.authenticated) return;
+  const hash = routes.has(location.hash) ? location.hash : "#/overview";
+  // 给浏览器原生的锚点历史编号，取消离开编辑页时回到原条目，保留前进和后退记录。
+  const index = history.state?.index ?? (initial ? 0 : historyIndex + 1);
+  history.replaceState({ index }, "", hash);
+  const changed = hash !== currentHash;
+  if (changed) {
+    const loginPending = loginDialog.open && $("#submit-login").disabled;
+    if (loginPending || (state.page === "configs" && !confirmDiscardConfigChanges())) {
+      history.go(historyIndex - index);
+      return;
+    }
+    if (state.page === "configs") markConfigChangesDiscarded();
+    dialogRequest++;
+    $$("dialog[open]").forEach((dialog) => dialog.close());
   }
+  historyIndex = index;
+  if (!changed && !initial) return;
+  currentHash = hash;
+  const [page, tab] = hash.slice(2).split("/");
+  const samePage = !initial && state.page === page;
   state.page = page;
+  document.title = `${PAGE_META[page][0]} · tg-signer Console`;
   $$(".page").forEach((node) => node.classList.toggle("is-active", node.id === `page-${page}`));
-  $$(".nav-item").forEach((node) => node.classList.toggle("is-active", node.dataset.page === page));
+  $$(".nav-item, .segmented a").forEach((link) => {
+    const active = link.hash === (link.classList.contains("nav-item") ? `#/${page}` : hash);
+    link.classList.toggle("is-active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
   $("#page-title").textContent = PAGE_META[page][0];
   $("#breadcrumb").textContent = PAGE_META[page][1];
   $("#quick-start").hidden = page === "configs";
-  refreshPage();
+  if (page === "tasks") {
+    state.taskFilter = tab || "all";
+    if (samePage) return renderTaskTable();
+  } else if (page === "configs") {
+    const kind = tab || "signer";
+    if (kind !== state.configKind) state.selectedConfig = null;
+    state.configKind = kind;
+  } else if (page === "activity") {
+    const panel = `activity-${tab || "records"}`;
+    $$(".activity-panel").forEach((node) => node.classList.toggle("is-active", node.id === panel));
+    if (samePage) {
+      if (tab === "logs") await loadSelectedLog();
+      return;
+    }
+  }
+  if (initial && page !== "overview") checkHealth();
+  await refreshPage();
 }
 
 function updateTaskNameOptions() {
@@ -1063,9 +1115,12 @@ function populateAccounts(select, { accounts, fixed, default_account: defaultAcc
 const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
 
 async function addChat(index) {
+  const request = ++dialogRequest;
   try {
+    const accounts = await api("/api/v1/accounts");
+    if (request !== dialogRequest) return;
     const config = parseConfigEditor();
-    await pickChat(state.discovery?.account, (target, discovery) => {
+    await pickChat(accounts, state.discovery?.account, (target, discovery) => {
       state.discovery = discovery;
       if (index === undefined) config.chats.push(newChat(target));
       else Object.assign(config.chats[index], target);
@@ -1075,11 +1130,11 @@ async function addChat(index) {
       cards[index ?? cards.length - 1].scrollIntoView({ block: "nearest" });
     });
   } catch (error) {
-    toast(error.message, true);
+    if (request === dialogRequest) toast(error.message, true);
   }
 }
 
-async function loadAccounts(discovery) {
+async function loadAccounts(discovery, request) {
   const select = $("#task-account");
   select.disabled = true;
   replaceChildren(select, [element("option", { value: "" }, "正在读取账户…")]);
@@ -1087,6 +1142,7 @@ async function loadAccounts(discovery) {
   loadFolders();
   try {
     const data = await api("/api/v1/accounts");
+    if (request !== dialogRequest) return;
     populateAccounts(select, data);
     if (!data.accounts.length) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
@@ -1101,6 +1157,7 @@ async function loadAccounts(discovery) {
     }
     await loadFolders(false, select.value === discovery?.account ? discovery.folder : "");
   } catch (error) {
+    if (request !== dialogRequest) return;
     replaceChildren(select, [element("option", { value: "" }, "账户加载失败")]);
     $("#account-help").textContent = error.status === 404
       ? "当前服务不支持账户列表，请重启更新后的 API Server。"
@@ -1118,15 +1175,17 @@ async function launchConfig(oneShot) {
 }
 
 async function openTaskDialog(oneShot = false, name = "", discovery = null) {
+  const request = ++dialogRequest;
   $("#task-form").reset();
   $("#task-mode").value = oneShot ? "one_shot" : "persistent";
   $("#task-kind").value = discovery?.kind ?? "signer";
   $("#task-form-error").textContent = "";
   try {
-    await Promise.all([loadAccounts(discovery), loadConfigNames("signer"), loadConfigNames("monitor")]);
+    await Promise.all([loadAccounts(discovery, request), loadConfigNames("signer"), loadConfigNames("monitor")]);
   } catch (error) {
-    toast(errorMessage(error), true);
+    if (request === dialogRequest) toast(errorMessage(error), true);
   }
+  if (request !== dialogRequest) return;
   updateTaskForm();
   $("#task-name").value = name;
   if (discovery?.num_of_dialogs) $("#task-dialog-count").value = discovery.num_of_dialogs;
@@ -1187,18 +1246,11 @@ async function stopTask(task) {
   }
 }
 
-function switchActivity(name) {
-  $$("#activity-tabs button").forEach((button) => button.classList.toggle("is-active", button.dataset.activity === name));
-  $$(".activity-panel").forEach((panel) => panel.classList.toggle("is-active", panel.id === `activity-${name}`));
-  if (name === "logs") loadSelectedLog();
-}
-
 function bindEvents() {
   $(".dialog-close", taskLogDialog).onclick = () => taskLogDialog.close();
   taskLogDialog.onclose = () => { logTask = null; };
   $("#task-log-refresh").onclick = () => loadTaskLog();
-  $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.page)));
-  $$('[data-go-page]').forEach((button) => button.addEventListener("click", () => switchPage(button.dataset.goPage)));
+  window.addEventListener("hashchange", () => followAddress());
   $("#refresh-page").addEventListener("click", () => {
     if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
     refreshPage();
@@ -1207,8 +1259,6 @@ function bindEvents() {
   $("#quick-run-once").addEventListener("click", () => openTaskDialog(true));
   $("#quick-sign-log").addEventListener("click", () => {
     state.selectedLog = "signer.log";
-    switchPage("activity");
-    switchActivity("logs");
   });
   $("#task-account").addEventListener("change", () => loadFolders());
   $("#task-folder").addEventListener("change", syncDialogCount);
@@ -1219,13 +1269,6 @@ function bindEvents() {
   $("#cancel-task-dialog").addEventListener("click", () => $("#task-dialog").close());
   $("#task-mode").addEventListener("change", updateTaskForm);
   $("#task-kind").addEventListener("change", updateTaskNameOptions);
-  $("#task-filter").addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-filter]");
-    if (!button) return;
-    state.taskFilter = button.dataset.filter;
-    $$("#task-filter button").forEach((item) => item.classList.toggle("is-active", item === button));
-    renderTaskTable();
-  });
   $("#config-name").addEventListener("input", updateDirtyState);
   $("#form-mode").onclick = () => {
     try { showEditor("form"); } catch (error) { toast(error.message, true); }
@@ -1234,15 +1277,6 @@ function bindEvents() {
   $("#run-config").onclick = () => launchConfig(true);
   $("#start-config").onclick = () => launchConfig(false);
   $("#new-config").addEventListener("click", () => newConfig());
-  $("#config-kind").addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-kind]");
-    if (!button || button.dataset.kind === state.configKind) return;
-    if (!confirmDiscardConfigChanges()) return;
-    state.configKind = button.dataset.kind;
-    state.selectedConfig = null;
-    $$("#config-kind button").forEach((item) => item.classList.toggle("is-active", item === button));
-    refreshConfigs();
-  });
   $("#config-editor").addEventListener("input", updateDirtyState);
   $("#config-editor").addEventListener("scroll", (event) => {
     $("#editor-gutter").scrollTop = event.target.scrollTop;
@@ -1258,10 +1292,6 @@ function bindEvents() {
   });
   $("#save-config").addEventListener("click", saveCurrentConfig);
   $("#delete-config").addEventListener("click", deleteCurrentConfig);
-  $("#activity-tabs").addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-activity]");
-    if (button) switchActivity(button.dataset.activity);
-  });
   $("#log-name").addEventListener("change", (event) => {
     state.selectedLog = event.target.value;
     loadSelectedLog();
