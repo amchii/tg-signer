@@ -227,3 +227,79 @@ def test_folder_errors_are_reported_as_click_errors(monkeypatch, runner):
 
     assert result.exit_code == 1
     assert "Error: folder error" in result.output
+
+
+def test_local_run_once_returns_failure_if_no_chats_succeeded(monkeypatch, tmp_path):
+    from tg_signer.core import SignResult
+
+    async def fail(self, *_args, **_kwargs):
+        return SignResult(total=1, failed_chats=["@bad"])
+
+    monkeypatch.setattr(UserSigner, "run_once", fail)
+    result = CliRunner().invoke(
+        signer_cli.tg_signer,
+        [
+            "--workdir",
+            str(tmp_path),
+            "--session_dir",
+            str(tmp_path),
+            "run-once",
+            "daily",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "所有聊天签到失败" in result.output
+
+
+def test_local_run_once_does_not_replay_chats_on_revocation(
+    signer_factory, telegram_server, monkeypatch, tmp_path
+):
+    from pyrogram import errors
+    from pyrogram.types import User
+
+    from tg_signer.config import SendTextAction, SignChatV3, SignConfigV3
+
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=i, actions=[SendTextAction(text="test")], action_interval=0
+                )
+                for i in (1, 2)
+            ],
+            sign_at="0 6 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+
+    async def sign(chat):
+        attempts.append(chat.chat_id)
+        if chat.chat_id == 2:
+            raise errors.SessionRevoked()
+
+    async def unexpected_backoff(*_args):
+        raise AssertionError("授权失效不应重试")
+
+    monkeypatch.setattr(signer, "sign_a_chat", sign)
+    monkeypatch.setattr(signer, "sleep_or_stop", unexpected_backoff)
+    monkeypatch.setattr(signer_cli, "get_signer", lambda *_: signer)
+    result = CliRunner().invoke(
+        signer_cli.tg_signer,
+        [
+            "--log-dir",
+            str(tmp_path),
+            "--log-file",
+            str(tmp_path / "cli.log"),
+            "run-once",
+            "task",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "tg-signer login" in result.output
+    assert attempts == [1, 2]
+    assert signer.user is None
+    assert not signer.sign_record_store.has_records(signer.task_name, "1")
+    assert telegram_server.started == telegram_server.stopped

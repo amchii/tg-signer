@@ -1,6 +1,6 @@
 import json
 
-import httpx
+import httpx2
 import pytest
 
 import tg_signer.notification.server_chan as server_chan
@@ -11,12 +11,12 @@ def _install_mock_client(monkeypatch, captured_requests, response_body=None):
     if response_body is None:
         response_body = {"code": 0, "message": "", "data": {"pushid": "1"}}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         captured_requests.append(request)
-        return httpx.Response(200, json=response_body)
+        return httpx2.Response(200, json=response_body)
 
-    transport = httpx.MockTransport(handler)
-    real_async_client = httpx.AsyncClient
+    transport = httpx2.MockTransport(handler)
+    real_async_client = httpx2.AsyncClient
 
     def client_factory(*args, **kwargs):
         return real_async_client(*args, transport=transport, **kwargs)
@@ -69,7 +69,7 @@ def _install_mock_client(monkeypatch, captured_requests, response_body=None):
 async def test_sc_send_routes_sendkey_and_sends_payload(
     monkeypatch, sendkey, expected_url
 ):
-    captured_requests: list[httpx.Request] = []
+    captured_requests: list[httpx2.Request] = []
     expected_response = {"code": 0, "message": "", "data": {"pushid": "42"}}
     _install_mock_client(monkeypatch, captured_requests, expected_response)
 
@@ -116,7 +116,7 @@ async def test_sc_send_routes_sendkey_and_sends_payload(
 async def test_sc_send_rejects_invalid_sendkey_without_fallback_or_leak(
     monkeypatch, invalid_key
 ):
-    captured_requests: list[httpx.Request] = []
+    captured_requests: list[httpx2.Request] = []
     _install_mock_client(monkeypatch, captured_requests)
 
     with pytest.raises(ValueError) as exc_info:
@@ -133,7 +133,7 @@ async def test_sc_send_rejects_invalid_sendkey_without_fallback_or_leak(
 
 @pytest.mark.asyncio
 async def test_sc_send_default_desp_and_options(monkeypatch):
-    captured_requests: list[httpx.Request] = []
+    captured_requests: list[httpx2.Request] = []
     _install_mock_client(monkeypatch, captured_requests)
 
     await sc_send("scx-12345-AbCdEfGhIjKlMnOpQrStUvWx", "Only Title")

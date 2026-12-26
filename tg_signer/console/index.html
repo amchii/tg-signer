@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#14221b">
+    <title>tg-signer Console</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/console/logo.svg">
+    <link rel="stylesheet" href="/console/app.css">
+    <script type="module" src="/console/app.js"></script>
+  </head>
+  <body>
+    <div id="connecting" role="status">正在连接 tg-signer…</div>
+    <div class="app-shell" hidden>
+      <aside class="sidebar">
+        <a class="brand" href="#/overview" aria-label="tg-signer Console 首页">
+          <img class="brand-mark" src="/console/logo.svg" width="42" height="42" alt="">
+          <span>
+            <strong>tg-signer</strong>
+            <small>LOCAL CONSOLE</small>
+          </span>
+        </a>
+
+        <nav class="nav" aria-label="控制台导航">
+          <a class="nav-item is-active" href="#/overview">
+            <span class="nav-icon" aria-hidden="true">◫</span>
+            概览
+          </a>
+          <a class="nav-item" href="#/tasks">
+            <span class="nav-icon" aria-hidden="true">▶</span>
+            任务
+            <span class="nav-count" id="nav-task-count" hidden>0</span>
+          </a>
+          <a class="nav-item" href="#/accounts">
+            <span class="nav-icon" aria-hidden="true">◎</span>
+            账户
+          </a>
+          <a class="nav-item" href="#/configs">
+            <span class="nav-icon" aria-hidden="true">⌘</span>
+            配置
+          </a>
+          <a class="nav-item" href="#/activity">
+            <span class="nav-icon" aria-hidden="true">≋</span>
+            运行信息
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="server-state">
+            <span class="state-dot" id="server-state-dot"></span>
+            <span>
+              <small>API SERVER</small>
+              <strong id="server-state-text">正在检查</strong>
+            </span>
+          </div>
+          <button class="text-button" id="change-token" type="button">更换 Token</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">TG-SIGNER / <span id="breadcrumb">OVERVIEW</span></p>
+            <h1 id="page-title">概览</h1>
+          </div>
+          <div class="topbar-actions">
+            <span class="last-updated" id="last-updated">尚未刷新</span>
+            <button class="button button-secondary button-icon" id="refresh-page" type="button" aria-label="刷新当前页面">↻</button>
+            <button class="button button-primary" id="quick-start" type="button">启动任务</button>
+          </div>
+        </header>
+
+        <section class="page is-active" id="page-overview" aria-labelledby="page-title">
+          <a class="quick-action panel" id="first-account" href="#/accounts" hidden>
+            <span class="quick-icon">→</span>
+            <span><strong>添加 Telegram 账户</strong><small>登录后即可选择签到对话并创建配置</small></span>
+          </a>
+          <div class="hero-panel">
+            <div>
+              <p class="eyebrow eyebrow-light">IN-PROCESS AUTOMATION</p>
+              <h2>任务都在这里，<br>服务状态一眼可见。</h2>
+              <p>控制一次性与持久任务，查看配置、记录与任务日志。</p>
+            </div>
+            <div class="hero-meta">
+              <span>SERVER VERSION</span>
+              <strong id="server-version">—</strong>
+            </div>
+          </div>
+
+          <div class="metric-grid">
+            <article class="metric-card metric-accent">
+              <span class="metric-label">正在运行</span>
+              <strong id="metric-running">—</strong>
+              <small>含启动中与停止中任务</small>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">最近失败</span>
+              <strong id="metric-failed">—</strong>
+              <small>历史记录中的失败任务</small>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">可用配置</span>
+              <strong id="metric-configs">—</strong>
+              <small>签到与监控配置</small>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">缓存用户</span>
+              <strong id="metric-users">—</strong>
+              <small>本地 Telegram 用户缓存</small>
+            </article>
+          </div>
+
+          <div class="content-grid">
+            <article class="panel panel-wide">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">RECENT ACTIVITY</p>
+                  <h2>最近任务</h2>
+                </div>
+                <a class="text-button" href="#/tasks">查看全部</a>
+              </div>
+              <div id="recent-tasks"></div>
+            </article>
+
+            <article class="panel quick-panel">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">QUICK ACTIONS</p>
+                  <h2>常用操作</h2>
+                </div>
+              </div>
+              <button class="quick-action" type="button" id="quick-run-once">
+                <span class="quick-icon">01</span>
+                <span><strong>执行一次签到</strong><small>选择 signer 配置立即运行</small></span>
+                <span aria-hidden="true">→</span>
+              </button>
+              <a class="quick-action" href="#/configs">
+                <span class="quick-icon">02</span>
+                <span><strong>编辑配置</strong><small>设置签到时间、对话和动作</small></span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <a class="quick-action" id="quick-sign-log" href="#/activity/logs">
+                <span class="quick-icon">03</span>
+                <span><strong>查看签到日志</strong><small>跟踪签到动作、结果和下次运行时间</small></span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="page-tasks" aria-labelledby="page-title">
+          <div class="toolbar">
+            <div class="segmented" id="task-filter" aria-label="任务状态筛选">
+              <a class="is-active" href="#/tasks">全部</a>
+              <a href="#/tasks/active">运行中</a>
+              <a href="#/tasks/failed">失败</a>
+              <a href="#/tasks/finished">已结束</a>
+            </div>
+            <p class="toolbar-note">点击任务查看日志 · 保留最近 200 条已结束记录，服务重启后需手动启动</p>
+          </div>
+          <article class="panel table-panel">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>任务</th>
+                    <th>类型</th>
+                    <th>账户</th>
+                    <th>状态</th>
+                    <th>开始时间</th>
+                    <th><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody id="task-table-body"></tbody>
+              </table>
+            </div>
+            <div class="empty-state" id="tasks-empty" hidden>
+              <strong>还没有符合条件的任务</strong>
+              <span>启动一个任务后，它会出现在这里。</span>
+            </div>
+          </article>
+        </section>
+
+        <section class="page" id="page-accounts" aria-labelledby="page-title">
+          <article class="panel">
+            <div class="panel-header">
+              <div><p class="eyebrow">TELEGRAM</p><h2>登录账户</h2></div>
+              <button class="button button-primary" type="button" id="add-account">添加账户</button>
+            </div>
+            <p class="toolbar-note" id="accounts-note"></p>
+            <div id="account-list"></div>
+          </article>
+        </section>
+
+        <section class="page" id="page-configs" aria-labelledby="page-title">
+          <div class="config-layout">
+            <aside class="panel config-sidebar">
+              <div class="panel-header compact">
+                <div>
+                  <p class="eyebrow">CONFIGURATIONS</p>
+                  <h2>配置列表</h2>
+                </div>
+                <button class="button button-secondary button-small" id="new-config" type="button">新建</button>
+              </div>
+              <div class="segmented segmented-fill" id="config-kind">
+                <a class="is-active" href="#/configs">签到</a>
+                <a href="#/configs/monitor">监控</a>
+              </div>
+              <div class="config-list" id="config-list"></div>
+              <p class="config-note">Automation 配置支持 JSON/YAML，请继续通过 CLI 管理；任务可在控制台启动。</p>
+            </aside>
+
+            <div class="panel empty-state" id="config-load-error" role="alert" hidden>
+              <strong></strong>
+              <span></span>
+              <span>可选择其他配置或点击“新建”。</span>
+            </div>
+            <article class="panel editor-panel">
+              <div class="editor-header">
+                <div class="field field-name">
+                  <label for="config-name">配置名称</label>
+                  <input id="config-name" type="text" autocomplete="off" placeholder="例如 daily">
+                </div>
+                <div class="segmented" id="editor-mode" aria-label="编辑方式">
+                  <button type="button" id="form-mode">表单</button>
+                  <button type="button" id="json-mode">JSON</button>
+                </div>
+                <span class="dirty-indicator" id="dirty-indicator" hidden>有未保存修改</span>
+              </div>
+              <div id="signer-form" hidden></div>
+              <div class="editor-wrap">
+                <div class="editor-gutter" aria-hidden="true" id="editor-gutter">1</div>
+                <textarea id="config-editor" spellcheck="false" aria-label="JSON 配置内容" placeholder="选择配置，或新建一个配置"></textarea>
+              </div>
+              <div class="editor-footer">
+                <span id="config-status">请选择一个配置</span>
+                <div>
+                  <button class="button button-danger-text" id="delete-config" type="button" disabled>删除</button>
+                  <button class="button button-secondary" id="validate-config" type="button">校验</button>
+                  <button class="button button-secondary" id="run-config" type="button">执行一次</button>
+                  <button class="button button-secondary" id="start-config" type="button">启动任务</button>
+                  <button class="button button-primary" id="save-config" type="button">保存配置</button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="page-activity" aria-labelledby="page-title">
+          <div class="activity-tabs segmented" id="activity-tabs">
+            <a class="is-active" href="#/activity">签到记录</a>
+            <a href="#/activity/users">用户缓存</a>
+            <a href="#/activity/logs">运行日志</a>
+          </div>
+
+          <article class="panel activity-panel is-active" id="activity-records">
+            <div class="panel-header">
+              <div><p class="eyebrow">SIGN RECORDS</p><h2>最近签到</h2></div>
+              <span class="panel-meta" id="record-count">0 条</span>
+            </div>
+            <div class="record-list" id="record-list"></div>
+          </article>
+
+          <article class="panel activity-panel" id="activity-users">
+            <div class="panel-header">
+              <div><p class="eyebrow">USER CACHE</p><h2>Telegram 用户</h2></div>
+              <span class="panel-meta" id="user-count">0 个</span>
+            </div>
+            <div class="user-grid" id="user-grid"></div>
+          </article>
+
+          <article class="panel activity-panel" id="activity-logs">
+            <div class="panel-header log-header">
+              <div><p class="eyebrow">LIVE LOGS</p><h2>运行日志</h2></div>
+              <div class="log-controls">
+                <label class="select-label" for="log-name">日志来源</label>
+                <select id="log-name"></select>
+                <label class="checkbox"><input id="log-auto-refresh" type="checkbox" checked> 自动刷新</label>
+              </div>
+            </div>
+            <p class="log-hint">显示本次服务启动后最近 500 条记录。消息正文和完整诊断信息仅在服务器本机可见。</p>
+            <pre class="log-view" id="log-view">暂无日志</pre>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <template id="auth-template">
+      <div class="auth-layer" id="auth-layer" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <form class="auth-card" id="auth-form" autocomplete="off">
+          <img class="auth-mark" src="/console/logo.svg" width="42" height="42" alt="">
+          <p class="eyebrow">LOCAL API ACCESS</p>
+          <h1 id="auth-title">连接到 tg-signer</h1>
+          <p>输入 API Token 以访问任务、配置与运行数据。</p>
+          <label for="api-token">API Token</label>
+          <div class="token-field">
+            <input id="api-token" type="password" autocomplete="off" required placeholder="粘贴 Token">
+            <button id="toggle-token" type="button" aria-label="显示或隐藏 Token">显示</button>
+          </div>
+          <label class="checkbox remember-token">
+            <input id="remember-token" type="checkbox" aria-describedby="remember-hint">
+            在此浏览器记住 Token
+          </label>
+          <p id="remember-hint">默认仅当前标签页有效。请只在个人设备上勾选。</p>
+          <p class="form-error" id="auth-error" role="alert"></p>
+          <button class="button button-primary button-block" type="submit">连接 Console</button>
+          <small>默认 Token 文件：&lt;workdir&gt;/api.token</small>
+        </form>
+      </div>
+    </template>
+
+    <dialog class="task-dialog" id="task-log-dialog" aria-labelledby="task-log-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">TASK LOG</p>
+          <h2 id="task-log-title">运行日志</h2>
+        </div>
+        <button class="dialog-close" type="button" aria-label="关闭运行日志" autofocus>×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="task-log-meta">
+          <span id="task-log-status"></span>
+          <span id="task-log-info"></span>
+        </div>
+        <pre id="task-log-view" class="log-view" tabindex="0" aria-label="本次运行日志"></pre>
+        <div class="task-log-meta">
+          <span id="task-log-hint" role="status"></span>
+          <label class="checkbox"><input type="checkbox" id="task-log-auto" checked> 自动刷新</label>
+          <button type="button" class="button button-secondary button-small" id="task-log-refresh">刷新</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="recent-chats-dialog" aria-labelledby="recent-chats-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">RECENT CHATS</p>
+          <h2 id="recent-chats-title">最近对话</h2>
+        </div>
+        <button class="dialog-close" type="button" aria-label="关闭最近对话">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="recent-chats-search">搜索最近对话</label>
+          <div class="folder-controls">
+            <input id="recent-chats-search" type="search" autocomplete="off" placeholder="名称、用户名或 ID" autofocus>
+            <button class="button button-secondary" id="recent-chats-refresh" type="button">刷新</button>
+          </div>
+        </div>
+        <span id="recent-chats-status" class="toolbar-note" role="status"></span>
+        <ul id="recent-chats-list" aria-label="最近对话列表"></ul>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="chat-dialog" aria-labelledby="chat-title">
+      <div class="dialog-header">
+        <div><p class="eyebrow">TELEGRAM</p><h2 id="chat-title">选择签到对话</h2></div>
+        <button class="dialog-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="chat-account">账户</label>
+          <select id="chat-account"></select>
+        </div>
+        <div class="field">
+          <label for="chat-source">对话来源</label>
+          <div class="folder-controls">
+            <select id="chat-source"></select>
+            <button class="button button-secondary" id="refresh-chat-folders" type="button">刷新 Folder</button>
+          </div>
+          <small>选择最近对话或 Folder 时从 Telegram 获取。Folder 仅包含手动添加或置顶的对话。</small>
+        </div>
+        <div class="field">
+          <label for="chat-search">搜索对话</label>
+          <div class="folder-controls">
+            <input id="chat-search" type="search" placeholder="名称、用户名或 ID" autocomplete="off">
+            <button class="button button-secondary" id="refresh-chats" type="button">刷新对话</button>
+          </div>
+          <select id="chat-list" size="5" aria-label="对话列表"></select>
+          <small id="chat-status" role="status"></small>
+        </div>
+        <div class="field" id="topic-field" hidden>
+          <label for="chat-topic">论坛话题（可选）</label>
+          <select id="chat-topic"></select>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-secondary" type="button" id="cancel-chat">取消</button>
+        <button class="button button-primary" type="button" id="choose-chat" disabled>添加对话</button>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="login-dialog" aria-labelledby="login-title">
+      <form id="login-form" autocomplete="off">
+        <div class="dialog-header">
+          <div><p class="eyebrow">TELEGRAM</p><h2 id="login-title">添加账户</h2></div>
+          <button class="dialog-close" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field">
+            <label for="login-account">账户名称</label>
+            <input id="login-account" required placeholder="本地会话名称，例如 daily">
+            <small id="login-note"></small>
+          </div>
+          <div class="field" id="login-method-field">
+            <label for="login-method">登录方式</label>
+            <select id="login-method">
+              <option value="phone">手机验证码</option>
+              <option value="session_string">导入 Session String</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="login-value" id="login-label"></label>
+            <input id="login-value" required autocomplete="off">
+            <small>仅在可信的本机或 HTTPS 服务上登录。<span id="login-storage"></span></small>
+          </div>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-secondary" type="button" id="cancel-login">取消</button>
+          <button class="button button-primary" id="submit-login"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="task-dialog" id="task-dialog" aria-labelledby="task-dialog-title">
+      <form method="dialog" id="task-form">
+        <div class="dialog-header">
+          <div><p class="eyebrow">START TASK</p><h2 id="task-dialog-title">启动任务</h2></div>
+          <button class="dialog-close" id="close-task-dialog" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field-row">
+            <div class="field">
+              <label for="task-mode">运行方式</label>
+              <select id="task-mode">
+                <option value="persistent">持久任务</option>
+                <option value="one_shot">一次性签到</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="task-kind">任务类型</label>
+              <select id="task-kind">
+                <option value="signer">Signer</option>
+                <option value="monitor">Monitor</option>
+                <option value="automation">Automation</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="task-name">配置名称</label>
+            <input id="task-name" list="task-name-options" required autocomplete="off" placeholder="输入或选择配置名称" aria-describedby="task-name-help">
+            <datalist id="task-name-options"></datalist>
+            <small id="task-name-help">Signer 与 Monitor 会列出已有配置。</small>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="task-account">账户</label>
+              <select id="task-account" required aria-describedby="account-help"></select>
+              <small id="account-help" role="status"></small>
+            </div>
+            <div class="field">
+              <label for="task-dialog-count">扫描对话数</label>
+              <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="task-folder">Folder（可选）</label>
+            <div class="folder-controls">
+              <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>
+              <button class="button button-secondary" type="button" id="reload-folders">刷新</button>
+            </div>
+            <small id="folder-purpose">目标对话不在最近列表时，可选择它所在的 Telegram 文件夹。选中后仅加载其中手动添加或置顶的对话，忽略“扫描对话数”。任务目标仍由配置决定。</small>
+            <small id="folder-help" role="status"></small>
+            <small id="folder-warning" role="alert" hidden>原 Folder 已删除或不可用，请重新选择 Folder，或明确选择扫描最近对话。</small>
+            <small id="folder-error" role="alert"></small>
+          </div>
+          <p class="form-error" id="task-form-error" role="alert"></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-secondary" id="cancel-task-dialog" type="button">取消</button>
+          <button class="button button-primary" id="submit-task" value="default">启动任务</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  </body>
+</html>

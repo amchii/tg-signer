@@ -38,15 +38,15 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "i",
         "letter_upper": "A",
         "letter_lower": "a",
-        "greek_upper": "Α",  # Alpha
+        "greek_upper": "Α",  # 希腊字母阿尔法
         "greek_lower": "α",
         "circled": "①",
         "parenthesized": "⑴",
         "japanese_kanji": "一",
         "japanese_kana": "いち",
-        "arabic_indic": "١",  # Arabic numeral 1
-        "devanagari": "१",  # Hindi/Sanskrit
-        "hebrew": "א",  # Aleph
+        "arabic_indic": "١",  # 阿拉伯数字 1
+        "devanagari": "१",  # 印地语/梵文数字
+        "hebrew": "א",  # 希伯来字母阿列夫
         "tian_gan": "甲",  # 天干
         "di_zhi": "子",  # 地支
         "emoji": "1️⃣",
@@ -59,7 +59,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "ii",
         "letter_upper": "B",
         "letter_lower": "b",
-        "greek_upper": "Β",  # Beta
+        "greek_upper": "Β",  # 希腊字母贝塔
         "greek_lower": "β",
         "circled": "②",
         "parenthesized": "⑵",
@@ -67,7 +67,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "に",
         "arabic_indic": "٢",
         "devanagari": "२",
-        "hebrew": "ב",  # Bet
+        "hebrew": "ב",  # 希伯来字母贝特
         "tian_gan": "乙",
         "di_zhi": "丑",
         "emoji": "2️⃣",
@@ -80,7 +80,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "iii",
         "letter_upper": "C",
         "letter_lower": "c",
-        "greek_upper": "Γ",  # Gamma
+        "greek_upper": "Γ",  # 希腊字母伽马
         "greek_lower": "γ",
         "circled": "③",
         "parenthesized": "⑶",
@@ -88,7 +88,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "さん",
         "arabic_indic": "٣",
         "devanagari": "३",
-        "hebrew": "ג",  # Gimel
+        "hebrew": "ג",  # 希伯来字母吉梅尔
         "tian_gan": "丙",
         "di_zhi": "寅",
         "emoji": "3️⃣",
@@ -101,7 +101,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "iv",
         "letter_upper": "D",
         "letter_lower": "d",
-        "greek_upper": "Δ",  # Delta
+        "greek_upper": "Δ",  # 希腊字母德尔塔
         "greek_lower": "δ",
         "circled": "④",
         "parenthesized": "⑷",
@@ -109,7 +109,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "し／よん",
         "arabic_indic": "٤",
         "devanagari": "४",
-        "hebrew": "ד",  # Dalet
+        "hebrew": "ד",  # 希伯来字母达莱特
         "tian_gan": "丁",
         "di_zhi": "卯",
         "emoji": "4️⃣",
@@ -122,7 +122,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "v",
         "letter_upper": "E",
         "letter_lower": "e",
-        "greek_upper": "Ε",  # Epsilon
+        "greek_upper": "Ε",  # 希腊字母艾普西龙
         "greek_lower": "ε",
         "circled": "⑤",
         "parenthesized": "⑸",
@@ -130,7 +130,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "ご",
         "arabic_indic": "٥",
         "devanagari": "५",
-        "hebrew": "ה",  # He
+        "hebrew": "ה",  # 希伯来字母赫
         "tian_gan": "戊",
         "di_zhi": "辰",
         "emoji": "5️⃣",
@@ -143,7 +143,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "vi",
         "letter_upper": "F",
         "letter_lower": "f",
-        "greek_upper": "Ζ",  # Zeta
+        "greek_upper": "Ζ",  # 希腊字母泽塔
         "greek_lower": "ζ",
         "circled": "⑥",
         "parenthesized": "⑹",
@@ -151,7 +151,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "ろく",
         "arabic_indic": "٦",
         "devanagari": "६",
-        "hebrew": "ו",  # Vav
+        "hebrew": "ו",  # 希伯来字母瓦夫
         "tian_gan": "己",
         "di_zhi": "巳",
         "emoji": "6️⃣",
@@ -164,7 +164,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "vii",
         "letter_upper": "G",
         "letter_lower": "g",
-        "greek_upper": "Η",  # Eta
+        "greek_upper": "Η",  # 希腊字母伊塔
         "greek_lower": "η",
         "circled": "⑦",
         "parenthesized": "⑺",
@@ -172,7 +172,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "しち／なな",
         "arabic_indic": "٧",
         "devanagari": "७",
-        "hebrew": "ז",  # Zayin
+        "hebrew": "ז",  # 希伯来字母扎因
         "tian_gan": "庚",
         "di_zhi": "午",
         "emoji": "7️⃣",
@@ -185,7 +185,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "viii",
         "letter_upper": "H",
         "letter_lower": "h",
-        "greek_upper": "Θ",  # Theta
+        "greek_upper": "Θ",  # 希腊字母西塔
         "greek_lower": "θ",
         "circled": "⑧",
         "parenthesized": "⑻",
@@ -193,7 +193,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "はち",
         "arabic_indic": "٨",
         "devanagari": "८",
-        "hebrew": "ח",  # Het
+        "hebrew": "ח",  # 希伯来字母赫特
         "tian_gan": "辛",
         "di_zhi": "未",
         "emoji": "8️⃣",
@@ -206,7 +206,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "ix",
         "letter_upper": "I",
         "letter_lower": "i",
-        "greek_upper": "Ι",  # Iota
+        "greek_upper": "Ι",  # 希腊字母约塔
         "greek_lower": "ι",
         "circled": "⑨",
         "parenthesized": "⑼",
@@ -214,7 +214,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "きゅう／く",
         "arabic_indic": "٩",
         "devanagari": "९",
-        "hebrew": "ט",  # Tet
+        "hebrew": "ט",  # 希伯来字母泰特
         "tian_gan": "壬",
         "di_zhi": "申",
         "emoji": "9️⃣",
@@ -227,7 +227,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "roman_lower": "x",
         "letter_upper": "J",
         "letter_lower": "j",
-        "greek_upper": "Κ",  # Kappa
+        "greek_upper": "Κ",  # 希腊字母卡帕
         "greek_lower": "κ",
         "circled": "⑩",
         "parenthesized": "⑽",
@@ -235,7 +235,7 @@ numbering_systems: Dict[int, Dict[NumberingLangT, str]] = {
         "japanese_kana": "じゅう",
         "arabic_indic": "١٠",
         "devanagari": "१०",
-        "hebrew": "י",  # Yod
+        "hebrew": "י",  # 希伯来字母约德
         "tian_gan": "癸",
         "di_zhi": "酉",
         "emoji": "🔟",  # 10的emoji是特殊符号

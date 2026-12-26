@@ -9,6 +9,7 @@ from tg_signer.core import UserSigner
 
 def _clear_core_client_state():
     import tg_signer.core as core
+    from tg_signer.locks import SESSION_LEASES
 
     core._CLIENT_INSTANCES.clear()
     core._CLIENT_REFS.clear()
@@ -17,6 +18,7 @@ def _clear_core_client_state():
     core._LOGIN_USERS.clear()
     core._API_ASYNC_LOCKS.clear()
     core._API_LAST_CALL_AT.clear()
+    SESSION_LEASES.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +59,9 @@ def signer_factory(tmp_path):
 
 
 @pytest.fixture
-def telegram_server(monkeypatch):
+def telegram_server(monkeypatch, tmp_path):
+    # 各 Python 测试进程使用相同的模拟会话字符串，锁只在用例内共享。
+    monkeypatch.setenv("TG_SIGNER_LOCK_DIR", str(tmp_path / "locks"))
     server = TelegramServer()
 
     async def start(session):

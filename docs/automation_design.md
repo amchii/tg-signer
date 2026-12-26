@@ -16,6 +16,7 @@
 - `tg_signer/automation/engine.py`
   - 主执行器 `UserAutomation`。
   - 负责配置加载、事件监听、定时轮询、规则执行编排。
+  - 显式选择 Folder 时，启动阶段调用共享登录逻辑重新发现对话，并更新用户的 Folder 缓存。自动化任务仍要求指定的 Folder 存在。`client_session()` 按调用上下文控制交互权限。托管任务禁止交互式登录和配置，缺少前置条件时通过任务状态报告失败。
 - `tg_signer/automation/handlers.py`
   - 内置 handler 注册与调用。
   - 插件 handler 动态加载。

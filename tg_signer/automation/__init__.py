@@ -1,4 +1,4 @@
-"""Automation engine and handlers."""
+"""自动化引擎和处理器。"""
 
 __all__ = ["UserAutomation"]
 

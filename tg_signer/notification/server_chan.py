@@ -1,6 +1,6 @@
 import re
 
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 SCX_SENDKEY_RE = re.compile(r"^scx-([1-9][0-9]{0,19})-(.+)$")
 SCTP_SENDKEY_RE = re.compile(r"^sctp(\d+)t")

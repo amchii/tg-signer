@@ -11,7 +11,6 @@ from typing import Dict, Iterable, List, Optional, Union
 from croniter import CroniterBadCronError, croniter
 from pyrogram import filters
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
-from pyrogram.methods.utilities.idle import idle
 from pyrogram.types import Message
 
 from tg_signer.config import (
@@ -172,36 +171,54 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     async def run(
         self,
         num_of_dialogs: int = 20,
+        stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
     ):
-        if self.user is None:
-            await self.login(num_of_dialogs, print_chat=True, folder=folder)
+        with self.session_lease():
+            if self.user is None or folder is not None:
+                await self.login(num_of_dialogs, print_chat=True, folder=folder)
 
-        cfg = self.load_config(self.cfg_cls)
-        if cfg.requires_ai:
-            self.ensure_ai_cfg()
+            cfg = self.load_config(self.cfg_cls)
+            if cfg.requires_ai:
+                self.ensure_ai_cfg()
 
-        register_builtin_handlers()
-        load_plugins(self.handlers_dir, logger)
-        self.log(f"已注册 handlers 数量: {len(list(list_handlers()))}", level="INFO")
+            register_builtin_handlers()
+            load_plugins(self.handlers_dir, logger)
+            self.log(
+                f"已注册 handlers 数量: {len(list(list_handlers()))}",
+                level="INFO",
+            )
 
-        self.app.add_handler(MessageHandler(self.on_message, filters.all))
-        self.app.add_handler(EditedMessageHandler(self.on_edited_message, filters.all))
-        # startup trigger 每条规则只在进程启动后执行一次。
-        startup_tasks = [
-            asyncio.create_task(self.run_startup(rule))
-            for rule in cfg.rules
-            if rule.enabled and self._has_trigger(rule, "startup")
-        ]
-        self.log(f"startup 任务数: {len(startup_tasks)}", level="DEBUG")
-        # timer trigger 统一由轮询调度循环驱动。
-        timer_task = asyncio.create_task(self.timer_loop())
-        async with self.app:
-            self.log("开始自动化运行...")
-            await idle()
-        for task in startup_tasks:
-            task.cancel()
-        timer_task.cancel()
+            message_handler = MessageHandler(self.on_message, filters.all)
+            edited_handler = EditedMessageHandler(self.on_edited_message, filters.all)
+            async with self.client_session():
+                async with self.registered_handlers(
+                    message_handler,
+                    edited_handler,
+                ):
+                    # startup trigger 每条规则只在进程启动后执行一次。
+                    startup_tasks = [
+                        asyncio.create_task(self.run_startup(rule))
+                        for rule in cfg.rules
+                        if rule.enabled and self._has_trigger(rule, "startup")
+                    ]
+                    self.log(
+                        f"startup 任务数: {len(startup_tasks)}",
+                        level="DEBUG",
+                    )
+                    # timer trigger 统一由轮询调度循环驱动。
+                    timer_task = asyncio.create_task(self.timer_loop())
+                    try:
+                        self.log_progress("开始自动化运行...")
+                        await self.wait_until_stopped(stop_event)
+                    finally:
+                        for task in [*startup_tasks, timer_task]:
+                            task.cancel()
+                        await asyncio.gather(
+                            *startup_tasks,
+                            timer_task,
+                            return_exceptions=True,
+                        )
 
     def _has_trigger(self, rule: RuleConfig, trigger_type: str) -> bool:
         return any(trigger.type == trigger_type for trigger in rule.triggers)
@@ -479,7 +496,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     async def _run_rule(self, rule: RuleConfig, event: Event) -> None:
         # 规则级变量 = 配置初始变量 + 持久化状态变量（后者覆盖前者）。
         ctx_vars = {**rule.vars, **self.state.get_rule_vars(rule.id)}
-        self.log(
+        self.log_progress(
             f"开始执行规则: rule={rule.id}, trigger={event.trigger_id}, type={event.type}",
             level="DEBUG",
         )
@@ -507,8 +524,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     level="DEBUG",
                 )
             except Exception as exc:  # noqa: BLE001
-                self.log(
-                    f"handler执行失败: {handler_cfg.handler} ({exc})", level="ERROR"
+                self.log_progress(
+                    f"规则 {rule.id} 的 handler {handler_cfg.handler} 执行失败",
+                    level="ERROR",
+                    diagnostic=f"handler执行失败: {handler_cfg.handler} ({exc})",
                 )
                 break
             if result in {"stop", "defer"}:

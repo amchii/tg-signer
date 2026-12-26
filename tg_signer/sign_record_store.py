@@ -53,9 +53,8 @@ class SignRecordStore:
         if version >= self.SCHEMA_VERSION:
             return
 
-        # Keep schema management lightweight, but make migrations explicit so
-        # future schema changes can be appended as v2/v3 steps instead of
-        # rewriting the bootstrap logic.
+        # 保持 schema 管理轻量，同时显式定义迁移，使后续 schema 变更可以追加为
+        # v2/v3 步骤，无需重写初始化逻辑。
         migrations = {
             1: self._migrate_to_v1,
         }
@@ -332,8 +331,8 @@ class SignRecordStore:
         if len(relative_parts) >= 3:
             return relative_parts[0], relative_parts[1]
         if len(relative_parts) == 2:
-            # Older layouts used signs/<task>/sign_record.json without a user_id
-            # segment, so we need an explicit override or a single known user.
+            # 旧版布局使用不含 user_id 层级的 signs/<task>/sign_record.json，
+            # 因此需要显式指定 user_id，或确保只有一个已知用户。
             user_id = legacy_user_id or self._infer_single_user_id()
             if user_id:
                 return relative_parts[0], user_id

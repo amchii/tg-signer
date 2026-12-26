@@ -32,19 +32,18 @@ pip install "tg-signer[speedup]"
 ```sh
 pip install "tg-signer[yaml]"
 ```
-#### WebUI
-tg-signer附带了一个WebUI，安装命令:
-```sh
-pip install "tg-signer[gui]"
-```
 
-![webgui](./assets/webui.jpeg)
+启用 API Server：
+
+```sh
+pip install "tg-signer[api]"
+```
 
 
 ### Docker
 
 #### GitHub Container Registry
-在 GitHub Container Registry 提供了两种预构建镜像：`ghcr.io/amchii/tg-signer:<tag>`（CLI）和 `ghcr.io/amchii/tg-signer:<tag>-webui`（CLI + WebUI）。
+在 GitHub Container Registry 提供了两种预构建镜像：`ghcr.io/amchii/tg-signer:<tag>`（CLI）和 `ghcr.io/amchii/tg-signer:<tag>-api`（CLI + API Server）。
 
 #### 本地
 如果需要自行构建镜像，本地 build 方式仍然保留，见 [docker](./docker) 目录下的 Dockerfile 和 [README](./docker/README.md) 。
@@ -77,7 +76,7 @@ Options:
   --session-string TEXT           Telegram Session String,
                                   会覆盖环境变量`TG_SESSION_STRING`的值  [env var:
                                   TG_SESSION_STRING]
-  --in-memory                     是否将session存储在内存中，默认为False，存储在文件
+  --in-memory                     会话仅在当前进程内有效，不写入会话文件
   --help                          Show this message and exit.
 
 Commands:
@@ -102,8 +101,10 @@ Commands:
   schedule-messages       批量配置Telegram自带的定时发送消息功能
   send-dice               发送一次DICE消息, 请确保当前会话已经"见过"该`chat_id`。...
   send-text               发送一次文本消息, 请确保当前会话已经"见过"该`chat_id`
+  serve                   启动 FastAPI/Uvicorn API Server
+  server                  调用正在运行的 API Server
   version                 Show version
-  webgui                  启动一个WebGUI（需要通过`pip install "tg-signer[gui]"`安装相关依赖）
+  webgui                  已弃用：启动 API Server，请改用 `tg-signer serve`
 
 ```
 
@@ -131,8 +132,119 @@ tg-signer automation init my_auto  # 初始化自动化模板
 tg-signer automation run my_auto  # 运行自动化任务
 tg-signer monitor run  # 配置个人、群组、频道消息监控与自动回复
 tg-signer multi-run -a account_a -a account_b same_task  # 使用'same_task'的配置同时运行'account_a'和'account_b'两个账号
-tg-signer webgui --auth-code averycomplexcode  # 启动一个WebGUI
+TG_SIGNER_API_TOKEN=change-me tg-signer serve  # 启动 API Server
+TG_SIGNER_API_TOKEN=change-me tg-signer server tasks  # 查询 Server 托管任务
 ```
+
+### API Server
+
+API Server 与签到、监控和自动化任务运行在同一个进程，固定使用一个 Uvicorn
+worker。现有 CLI 命令仍直接执行，不要求 Server 已启动；`server` 命令组才会通过
+HTTP 控制 Server 中的一次性或持续任务。
+
+```sh
+export TG_SIGNER_API_TOKEN=change-me
+tg-signer serve --host 127.0.0.1 --port 8080
+
+tg-signer server tasks
+tg-signer server start signer my_sign
+tg-signer server start monitor my_monitor
+tg-signer server start automation my_auto --from-folder Sign
+tg-signer server run-once my_sign --from-folder 7
+tg-signer server stop <task_id>
+```
+
+服务启动后，在控制台「账户」添加本地账户名称，用手机号、验证码和可选的两步验证密码登录，
+或导入 Kurigram Session String。仅在可信本机或 HTTPS 服务上提交凭据。可以检查登录状态、
+重新登录或退出登录（撤销该会话）。更换或退出会话前应停止使用它的任务。
+普通模式也可使用同一会话目录运行 `tg-signer login`。
+服务端不读取终端输入。使用 AI 的任务还需预先设置 `OPENAI_API_KEY` 或运行
+`tg-signer llm-config`。缺少配置或登录失效时，任务会报告错误。
+Telegram 授权失效会终止本轮执行，不会重放已执行的动作。
+
+- 普通模式仅将 Telegram 会话保存到 `<账户名>.session`。
+- `tg-signer --in-memory serve` 在当前服务进程中保留登录，重启后需重新登录。
+  单独执行 `tg-signer --in-memory login` 的授权不会传给其他命令或服务。
+  退出登录会移除共用该授权的所有账户别名。授权已失效时也可退出，网络错误时保留账户。
+- 可用 `--session-string` 或 `TG_SESSION_STRING` 显式提供授权。旧 `.session_string`
+  文件不再自动读取、写入或删除。已有会话字符串可在控制台导入。
+
+这些选项仅控制 Telegram 会话，配置、用户缓存和签到记录仍保存在工作目录。
+
+在「账户」点击账户名或「最近对话」，优先显示 `users/<user_id>/latest_chats.json`
+中的对话和文件更新时间。可按名称、用户名或 ID 搜索。没有缓存或点击「刷新」时，
+控制台才从 Telegram 获取最近 50 个对话。任务扫描最近对话也会按指定数量更新这个文件。
+指定 Folder 时不会覆盖最近对话。如果升级后仍看到旧版缓存的 Folder 内容，点击一次「刷新」即可。
+
+在「配置 → 签到」点击「选择对话」，可按名称、用户名或 ID 搜索上次缓存的对话。
+选择最近 50 个对话或指定 Folder 可从 Telegram 刷新列表。选中论坛群后还可选择话题。
+内存模式下，服务重启后若从旧缓存选择论坛群时无法加载话题，请刷新该群所在的对话列表。
+添加后请填写实际签到动作。账户和 Folder 用于发现对话，启动时仍可单独选择。
+
+在控制台的“启动任务”窗口选择账户。普通模式列出会话目录中的 `.session` 文件，
+`--in-memory` 模式列出当前服务进程中的账户。默认账户会优先选中，文件存在不代表
+登录仍有效。启动服务时显式传入会话字符串会固定账户，此时 API 拒绝切换为其他账户。
+启动服务、打开任务弹窗和切换账户都不要求 Telegram 在线。控制台从本地缓存显示
+账户昵称、用户名、Folder 列表和上次更新时间。首次没有缓存时，点击“刷新”从 Telegram
+获取，或直接不选 Folder。刷新失败时保留旧缓存。切换账户会清空选择，同一账户刷新时
+保留原 Folder ID。如果它已经删除或变为动态规则 Folder，提交前请重新选择。
+
+使用相同工作目录运行 `tg-signer list-folders` 或启动指定 Folder 的任务，也会更新
+`users/<user_id>/folders.json`。缓存不定时过期，服务重启后仍可使用。
+
+点击「任务」列表中的一行或「概览 → 最近任务」中的任务，即可查看本次运行的日志。
+同一配置每次启动都有独立的日志，运行中默认每 4 秒刷新。任务结束时，服务将记录和
+最近 500 条日志写入工作目录的 `data.sqlite3`，保留最近 200 次已结束的运行。
+
+按一次 Ctrl+C 并等待服务退出，再用同一工作目录启动，原任务显示为「已停止」。
+服务不会自动执行历史任务。点击持久任务旁的「重新启动」，确认账户、配置和对话来源后，
+服务会用当前配置启动新任务，保留原运行记录。若进程被强制终止，尚未结束的任务可能没有记录。
+
+要查看全部任务的日志，首页点“查看签到日志”，或打开“运行信息 → 运行日志”。`signer.log` 展示服务托管的签到进度，
+包括账户、任务、聊天、动作类型、失败情况、本轮汇总和下次运行时间。`tasks.log` 展示任务
+状态变化。两种日志各保留最近 2,000 条，页面显示最近 500 条，默认每 4 秒刷新。
+这两份全局日志重启后清空，不导入独立 CLI 或历史日志文件。任务历史不保存消息正文、会话凭据或异常堆栈。
+
+`server start` 和 `server run-once` 均可省略 `--from-folder`。显式传入名称或 ID 时，
+每次启动都会重新查询该 Folder，即使其他任务已登录同一个账号。Folder 用于发现对话，
+签到目标仍由任务配置决定。若签到启动时找不到指定的 Folder，程序会记录 WARNING，
+跳过对话发现，直接按配置的 `chat_id` 执行，不会改为扫描最近对话。控制台会提示下次
+启动前重新选择 Folder。重名、动态规则及登录或网络错误不按 Folder 缺失处理。
+
+单次签到按配置中的聊天逐项统计。成功表示该项的全部动作执行完成，不保证对方机器人已确认签到。
+部分成功时，控制台和 `server run-once` 会列出失败的聊天。只要有一项成功，就写入当天记录，
+防止自动调度重复发送。全部失败或没有聊天时，任务失败，不新增或覆盖记录。
+本地 `run-once` 和等待结果的 `server run-once` 在这种情况下返回非零退出码。
+
+若未设置 `TG_SIGNER_API_TOKEN` 或 `TG_SIGNER_API_TOKEN_FILE`，首次启动会生成
+`<workdir>/api.token`，本机 `server` 命令默认读取该文件。除健康检查外，业务接口、
+`/docs` 和 `/openapi.json` 都要求 Bearer Token。默认只监听 `127.0.0.1`；暴露到远程
+网络时应同时使用反向代理和 HTTPS。接口与安全边界详见
+[API Server 设计文档](./docs/api_server_design.md)。
+
+启动后可访问内置控制台：
+
+```text
+http://127.0.0.1:8080/console/
+```
+
+控制台各页都有独立地址，例如 `/console/#/tasks`、`/console/#/accounts`、
+`/console/#/configs/monitor` 和 `/console/#/activity/logs`。可以收藏或直接打开，
+刷新后仍停留在当前页，也可以用浏览器的后退、前进按钮切换页面。
+
+首次签到可以全部在控制台完成。连接 API Token 后，先到「账户」登录，再打开「配置 → 签到」。
+新建配置，填写名称，设置每天的签到时间或 Cron 表达式，选择对话并填写要发送的内容。
+每个对话可设置话题、删除延迟和动作间隔，多个动作可按顺序执行。保存后点击「执行一次」
+或「启动任务」，确认账户、配置和 Folder 后提交。**执行一次会实际发送消息**。
+可以在表单与 JSON 之间切换编辑签到配置。监控配置仍使用 JSON。
+
+控制台还可停止任务、查看签到记录、用户缓存和日志。默认仅在当前标签页的
+`sessionStorage` 中保存 Token。勾选「在此浏览器记住 Token」后，连接成功时会将 Token
+保存到 `localStorage`，下次用同一浏览器打开相同地址时自动连接。请仅在可信的个人设备上
+勾选。点击「更换 Token」可清除已保存的 Token。
+
+Automation 配置继续通过 CLI 管理，但可以在控制台中
+输入配置名并启动任务。控制台为内置静态页面，不需要 Node.js 或独立前端服务。
 
 ### 自动化规则（automation）
 
@@ -467,7 +579,7 @@ tg-signer monitor run my_monitor
 ```
 .signer
 ├── .openai_config.json  # 可选，大模型配置
-├── data.sqlite3  # SQLite 签到记录库
+├── data.sqlite3  # SQLite 签到记录和服务端任务历史
 ├── monitors  # 监控
 │   ├── my_monitor  # 监控任务名
 │       └── config.json  # 监控配置

@@ -26,15 +26,17 @@ Or install the performance extras:
 pip install "tg-signer[speedup]"
 ```
 
-#### WebUI
-
-`tg-signer` also ships with a WebUI. Install it with:
+Enable YAML configuration support:
 
 ```sh
-pip install "tg-signer[gui]"
+pip install "tg-signer[yaml]"
 ```
 
-![webgui](./assets/webui.jpeg)
+Enable the API Server:
+
+```sh
+pip install "tg-signer[api]"
+```
 
 ### Docker
 
@@ -42,7 +44,7 @@ pip install "tg-signer[gui]"
 
 Two prebuilt images are published on GitHub Container Registry:
 `ghcr.io/amchii/tg-signer:<tag>` (CLI) and
-`ghcr.io/amchii/tg-signer:<tag>-webui` (CLI + WebUI).
+`ghcr.io/amchii/tg-signer:<tag>-api` (CLI + API Server).
 
 #### Local
 
@@ -82,7 +84,7 @@ Options:
   --session-string TEXT           Telegram Session String. Overrides the
                                   `TG_SESSION_STRING` environment variable
                                   [env var: TG_SESSION_STRING]
-  --in-memory                     Store the session in memory instead of a file
+  --in-memory                     Keep the session in this process only
   --help                          Show this message and exit.
 
 Commands:
@@ -111,9 +113,10 @@ Commands:
                           already "seen" this `chat_id`
   send-text               Send one text message. Make sure the current session has
                           already "seen" this `chat_id`
+  serve                   Start the FastAPI/Uvicorn API Server
+  server                  Call a running API Server
   version                 Show version
-  webgui                  Start the WebGUI (requires
-                          `pip install "tg-signer[gui]"`)
+  webgui                  Deprecated API Server compatibility command
 ```
 
 Examples:
@@ -138,8 +141,154 @@ tg-signer schedule-messages --crontab '0 0 * * *' --next-times 10 -- -1001680975
 tg-signer schedule-messages --crontab '0 0 * * *' --next-times 3 --message-thread-id 1 -- -1003763902761 hello  # Configure scheduled messages for a group topic
 tg-signer monitor run  # Configure and run personal/group/channel message monitoring and auto reply
 tg-signer multi-run -a account_a -a account_b same_task  # Run 'account_a' and 'account_b' using the same 'same_task' config
-tg-signer webgui --auth-code averycomplexcode  # Start the WebGUI
+TG_SIGNER_API_TOKEN=change-me tg-signer serve  # Start the API Server
+TG_SIGNER_API_TOKEN=change-me tg-signer server tasks  # List managed tasks
 ```
+
+### API Server
+
+The API Server runs check-in, monitoring, and automation tasks in the same process
+with exactly one Uvicorn worker. Existing CLI commands still execute locally and do
+not require the Server; only the `server` command group uses HTTP to manage one-shot
+or persistent Server tasks.
+
+```sh
+export TG_SIGNER_API_TOKEN=change-me
+tg-signer serve --host 127.0.0.1 --port 8080
+
+tg-signer server tasks
+tg-signer server start signer my_sign
+tg-signer server start monitor my_monitor
+tg-signer server start automation my_auto --from-folder Sign
+tg-signer server run-once my_sign --from-folder 7
+tg-signer server stop <task_id>
+```
+
+Open Accounts in the console, choose a local account name and sign in with your
+phone, verification code and optional two-step password, or import a Kurigram
+session string. Submit credentials only to a trusted local server or over HTTPS.
+You can check authorization, sign in again or log out (revoking that session).
+Stop tasks using the session before replacing it or logging out. In file mode you can also run
+`tg-signer login` using the same session directory.
+The server never prompts for input. For AI tasks,
+set `OPENAI_API_KEY` or run `tg-signer llm-config` before starting the task.
+Revoked authorization stops the run without replaying completed actions.
+
+- File mode stores each Telegram session in `<account>.session` only.
+- With `tg-signer --in-memory serve`, console sign-ins last until the server exits.
+  Sign in again after a restart. A separate `tg-signer --in-memory login` command
+  cannot authorize another process.
+  Logging out removes all aliases sharing that session, even if Telegram has
+  already revoked it. Network errors leave the accounts in place for a retry.
+- Supply credentials explicitly with `--session-string` or `TG_SESSION_STRING`.
+  Legacy `.session_string` files are no longer read, written or deleted automatically.
+  You can import their contents in the console.
+
+These options only affect Telegram sessions. Configurations, user caches and
+check-in records remain in the working directory.
+
+In Accounts, click an account name or Recent Chats to view the chats in
+`users/<user_id>/latest_chats.json` and the file's last modification time.
+Search by name, username or ID. The console fetches up to 50 recent chats from
+Telegram only when the cache is missing or you click Refresh. Tasks scanning
+recent chats update the same file using their own limit. Folder scans leave it
+unchanged. If the cache from an older version shows a folder, click Refresh once.
+
+In Configs → Signer, choose a chat and search the cached list by name, username
+or ID. Select the latest 50 chats or a folder to fetch fresh results from Telegram.
+For a forum group you can also select a topic. In memory mode, if topics for a
+cached group fail to load after a restart, refresh the chat list containing that group.
+Fill in the check-in action after
+adding the chat. The account and folder used for discovery can be changed at launch.
+
+The task dialog lists accounts from `.session` files or, with `--in-memory`,
+accounts signed in to the current server process. The default account is preselected when available.
+Discovery does not verify authorization. An explicit session string binds the
+server to one account and the API rejects attempts to select another.
+Starting the server, opening the dialog and switching accounts work offline.
+The console shows cached profile names, folders and the last update time.
+Click Refresh to query Telegram. Refresh keeps the current folder ID when
+available and preserves the cache on failure. Switching accounts clears the
+selection. If a refresh shows the chosen folder is gone or now uses dynamic
+rules, select another folder or explicitly choose recent chats.
+
+Running `tg-signer list-folders` or starting a task with an explicit folder also
+updates `users/<user_id>/folders.json` in the same work directory. This cache
+survives restarts and has no automatic expiration.
+
+Click a row in Tasks or a recent task on the overview to see the latest 500 log
+entries for that run. Each run has its own log, even when it uses the same
+configuration. Active logs refresh every four seconds by default. When a run
+ends, the server saves its record and log in `data.sqlite3` in the working
+directory. It retains the most recent 200 finished runs.
+
+Press Ctrl+C once and wait for shutdown. On startup with the same working
+directory, previously running tasks appear as stopped. The server does not
+start them automatically. Click Restart next to a persistent task and confirm
+the account, configuration and chat source. This starts a new run with the
+current configuration and keeps the previous record. A forced termination
+can lose unfinished runs. History excludes message bodies, session credentials
+and tracebacks.
+
+Open the check-in log from the overview or the runtime logs tab. `signer.log`
+shows managed check-in progress, including the account, task, chat, action type,
+failures, totals and next run time. `tasks.log` shows lifecycle events. Each
+stream keeps 2,000 entries in memory until restart. The console displays the
+latest 500 and refreshes every four seconds by default. Standalone CLI logs,
+message bodies, action parameters and tracebacks stay local.
+
+`server start` and `server run-once` accept an optional `--from-folder` name or ID. Each explicit
+selection triggers a fresh lookup even when another task has logged in to the
+same account. If a selected folder is missing at check-in time, the signer
+logs a warning, skips discovery and uses the configured chat IDs without scanning
+recent chats. The console prompts you to reselect a folder for the next run.
+Ambiguous names, dynamic rules, login failures and network errors keep their
+usual error handling.
+
+A chat counts as successful when all configured actions finish. This does not
+guarantee that a bot confirmed the check-in. The console and `server run-once`
+list failed chats. At least one successful chat writes the daily record to avoid
+duplicate sends. If all chats fail or the list is empty, the task fails and
+leaves existing records unchanged. Local `run-once` and `server run-once` in
+wait mode then exit with a nonzero code.
+
+When neither `TG_SIGNER_API_TOKEN` nor `TG_SIGNER_API_TOKEN_FILE` is set, the first
+start creates `<workdir>/api.token`; the local `server` commands read this file by
+default. Business endpoints, `/docs`, and `/openapi.json` require a Bearer token;
+health endpoints remain anonymous. The default bind address is `127.0.0.1`. Use a
+reverse proxy and HTTPS before exposing it remotely. See the
+[API Server design](./docs/api_server_design.md) for endpoint and security details.
+
+After startup, open the built-in console at:
+
+```text
+http://127.0.0.1:8080/console/
+```
+
+Each console page has a bookmarkable address, such as `/console/#/tasks`,
+`/console/#/accounts`, `/console/#/configs/monitor` or `/console/#/activity/logs`.
+Reloading keeps the current page. Use the browser's Back and Forward buttons
+to revisit previous views.
+
+For your first check-in, connect with the same API token, sign in under Accounts
+and open Configs → Signer. Create a named configuration, choose a daily time or
+cron expression, select a chat and enter the message. Each chat can have a topic,
+deletion delay, action interval and an ordered list of actions. Save, choose a
+one-shot run or a persistent task, then confirm the account, configuration and
+folder. **One-shot runs send real messages.** You can switch between the form and
+JSON for Signer. Monitor configuration uses JSON.
+
+The console also lets you stop tasks and view check-in records, cached user data
+and logs. By default, the console keeps the token in the current tab's
+`sessionStorage`. Select “Remember Token in this browser” to save it in
+`localStorage` after a successful connection. The same browser will reconnect
+automatically when you reopen the same address. Use this only on a trusted
+personal device. Click “Change Token” to clear the saved token.
+
+Automation configuration remains CLI-managed, while existing
+automation tasks can be started from the console by entering their configuration
+name. The console is shipped as static assets and requires no Node.js runtime or
+separate frontend service.
 
 ### Configure a Proxy (Optional)
 
@@ -491,7 +640,7 @@ run `tree .signer`, you will see:
 ```text
 .signer
 ├── .openai_config.json  # Optional LLM configuration
-├── data.sqlite3  # SQLite check-in record database
+├── data.sqlite3  # SQLite check-in records and server task history
 ├── monitors  # Monitor tasks
 │   ├── my_monitor  # Monitor task name
 │       └── config.json  # Monitor configuration

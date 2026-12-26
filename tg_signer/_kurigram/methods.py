@@ -6,12 +6,11 @@ from pyrogram import raw, types, utils
 
 
 class SafeGetForumTopics:
-    """Temporary workaround for Kurigram forum topic pagination.
+    """临时规避 Kurigram 论坛话题分页问题。
 
-    Kurigram may raise AttributeError when the last topic in a page has no
-    ``top_message``. Its ``ForumTopic._parse`` method also changed from sync to
-    async in 2.2.25. Keep these compatibility patches isolated so they can be
-    removed once the supported upstream versions no longer need them.
+    Kurigram 在页面最后一个话题没有 ``top_message`` 时可能抛出 ``AttributeError``；
+    其 ``ForumTopic._parse`` 在 2.2.25 起由同步改为异步。保持该兼容补丁独立，
+    以便上游不再需要时移除。
     """
 
     async def get_forum_topics(

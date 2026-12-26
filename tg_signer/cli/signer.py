@@ -1,13 +1,19 @@
 import asyncio
 import logging
-import os
 from typing import Optional
 
 import click
 from click import Context, HelpFormatter
 
 from tg_signer.config import parse_chat_id_or_username
-from tg_signer.core import ChatFolderError, UserSigner, get_event_loop, get_proxy
+from tg_signer.core import (
+    SignResult,
+    UserSigner,
+    WorkerError,
+    get_event_loop,
+    get_proxy,
+)
+from tg_signer.locks import LockUnavailableError, ensure_server_not_running
 from tg_signer.sign_record_store import SignRecordStore
 
 
@@ -29,7 +35,7 @@ class AliasedGroup(click.Group):
             return super().get_command(ctx, cmd_name)
 
     def resolve_command(self, ctx, args):
-        # always return the full command name
+        # 始终返回完整命令名。
         _, cmd, args = super().resolve_command(ctx, args)
         return cmd.name, cmd, args
 
@@ -41,6 +47,12 @@ class AliasedGroup(click.Group):
         with formatter.indentation():
             for k, v in self.aliases.items():
                 formatter.write_text(f"{k} -> {v}")
+
+    def invoke(self, ctx: Context):
+        try:
+            return super().invoke(ctx)
+        except (LockUnavailableError, WorkerError) as exc:
+            raise click.ClickException(str(exc)) from exc
 
 
 def get_signer(
@@ -69,10 +81,7 @@ def from_folder_option(command):
 
 
 def run_worker(worker, coroutine):
-    try:
-        worker.app_run(coroutine)
-    except ChatFolderError as exc:
-        raise click.ClickException(str(exc)) from exc
+    return worker.app_run(coroutine)
 
 
 def run_signers(tasks, num_of_dialogs, folder):
@@ -86,10 +95,7 @@ def run_signers(tasks, num_of_dialogs, folder):
             *(signer.run(num_of_dialogs, folder=folder) for signer in signers)
         )
 
-    try:
-        loop.run_until_complete(run_tasks())
-    except ChatFolderError as exc:
-        raise click.ClickException(str(exc)) from exc
+    loop.run_until_complete(run_tasks())
 
 
 @click.group(name="tg-signer", help="使用<子命令> --help查看使用说明", cls=AliasedGroup)
@@ -169,7 +175,7 @@ def run_signers(tasks, num_of_dialogs, folder):
     "in_memory",
     default=False,
     is_flag=True,
-    help="是否将session存储在内存中，默认为False，存储在文件",
+    help="会话仅在当前进程内有效，不写入会话文件",
 )
 @click.pass_context
 def tg_signer(
@@ -209,6 +215,8 @@ def tg_signer(
     ctx.obj["workdir"] = workdir
     ctx.obj["session_string"] = session_string
     ctx.obj["in_memory"] = in_memory
+    ctx.obj["log_dir"] = log_dir
+    ctx.obj["log_file"] = log_file
 
 
 @tg_signer.command(help="Show version")
@@ -321,7 +329,9 @@ def run(obj, task_names, num_of_dialogs, folder):
 @click.pass_obj
 def run_once(obj, task_name, num_of_dialogs, folder):
     signer = get_signer(task_name, obj)
-    run_worker(signer, signer.run_once(num_of_dialogs, folder=folder))
+    result = run_worker(signer, signer.run_once(num_of_dialogs, folder=folder))
+    if isinstance(result, SignResult) and result.error:
+        raise click.ClickException(result.error)
 
 
 @tg_signer.command(help='发送一次文本消息, 请确保当前会话已经"见过"该`chat_id`')
@@ -400,6 +410,7 @@ def send_dice(obj, chat_id, emoji, delete_after=None, message_thread_id=None):
 @click.argument("task_name", nargs=1, default="my_sign")
 @click.pass_obj
 def reconfig(obj, task_name):
+    ensure_server_not_running(obj["workdir"])
     signer = UserSigner(task_name=task_name, workdir=obj["workdir"])
     return signer.reconfig()
 
@@ -487,6 +498,7 @@ def export(obj, task_name: str, file: str = None):
 )
 @click.pass_obj
 def import_(obj, task_name: str, file: str = None):
+    ensure_server_not_running(obj["workdir"])
     signer = get_signer(task_name, obj)
     if not file:
         stdin_text = click.get_text_stream("stdin")
@@ -640,7 +652,7 @@ def migrate_sign_records(obj, legacy_user_id: str | None, delete_json: bool):
 
 @tg_signer.command(
     name="webgui",
-    help="启动一个WebGUI（需要通过`pip install tg-signer[gui]`安装相关依赖）",
+    help="已弃用：启动 API Server，请改用 `tg-signer serve`",
 )
 @click.option("--host", "-H", "host", default="127.0.0.1", help="监听地址")
 @click.option("--port", "-P", "port", default=8080, help="监听端口")
@@ -660,14 +672,20 @@ def migrate_sign_records(obj, legacy_user_id: str | None, delete_json: bool):
     envvar="TG_SIGNER_GUI_AUTHCODE",
     help="授权码，也可通过环境变量`TG_SIGNER_GUI_AUTHCODE`设置。若存在则访问界面时需要正确输入。",
 )
+@click.pass_obj
 def webgui(
+    obj,
     host: str = None,
     port: int = None,
     storage_secret: str = None,
     auth_code: str = None,
 ):
-    from tg_signer.webui import AUTH_CODE_ENV, main
+    from tg_signer.cli.server import deprecated_webgui
 
-    if auth_code:
-        os.environ[AUTH_CODE_ENV] = auth_code
-    main(host=host, port=port, storage_secret=storage_secret)
+    deprecated_webgui(
+        obj,
+        host=host,
+        port=port,
+        auth_code=auth_code,
+        storage_secret=storage_secret,
+    )

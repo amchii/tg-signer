@@ -24,7 +24,7 @@ dependencies = [
     "croniter",
     "json_repair",
     "typing-extensions",
-    "httpx",
+    "httpx2",
 ]
 
 [dependency-groups]
@@ -36,11 +36,12 @@ dev = [
 ]
 
 [project.optional-dependencies]
+api = [
+    "fastapi",
+    "uvicorn"
+]
 speedup = [
     "tgcrypto"
-]
-gui = [
-    "nicegui"
 ]
 yaml = [
     "pyyaml"
@@ -61,6 +62,9 @@ version = { attr = "tg_signer.__version__" }
 
 [tool.setuptools.packages.find]
 exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+tg_signer = ["console/*.html", "console/*.css", "console/*.js", "console/*.svg"]
 
 [tool.ruff]
 line-length = 88

@@ -6,6 +6,7 @@ import click
 from click import Group
 
 from tg_signer.automation import UserAutomation
+from tg_signer.locks import ensure_server_not_running
 
 from .signer import from_folder_option, run_worker, tg_signer
 
@@ -69,6 +70,7 @@ def run(obj, task_name, num_of_dialogs, folder):
 @click.argument("task_name", nargs=1, default="my_automation")
 @click.pass_obj
 def init(obj, task_name):
+    ensure_server_not_running(obj["workdir"])
     automation = get_automation(task_name, obj)
     config = automation.template_config()
     automation.write_config(config)
@@ -79,6 +81,7 @@ def init(obj, task_name):
 @click.argument("task_name", nargs=1, default="my_automation")
 @click.pass_obj
 def reconfig(obj, task_name):
+    ensure_server_not_running(obj["workdir"])
     automation = get_automation(task_name, obj)
     return automation.reconfig()
 
@@ -123,6 +126,7 @@ def export(obj, task_name: str, file: str = None):
 )
 @click.pass_obj
 def import_(obj, task_name: str, file: str = None):
+    ensure_server_not_running(obj["workdir"])
     automation = get_automation(task_name, obj)
     if not file:
         stdin_text = click.get_text_stream("stdin")

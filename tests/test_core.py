@@ -1,13 +1,13 @@
 import asyncio
 import json
 import logging
-import pathlib
 from functools import partial
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from openai import AsyncOpenAI
 from pyrogram import raw
@@ -85,7 +85,6 @@ def patch_client_methods(
     get_me=None,
     get_dialogs=None,
     get_folders=None,
-    save_session_string=None,
 ):
     async def fake_start(self):
         await asyncio.sleep(0)
@@ -105,19 +104,11 @@ def patch_client_methods(
     async def fake_get_folders(self):
         return []
 
-    async def fake_save_session_string(self):
-        await asyncio.sleep(0)
-
     monkeypatch.setattr(core.Client, "start", start or fake_start)
     monkeypatch.setattr(core.Client, "stop", stop or fake_stop)
     monkeypatch.setattr(core.Client, "get_me", get_me or fake_get_me)
     monkeypatch.setattr(core.Client, "get_dialogs", get_dialogs or fake_get_dialogs)
     monkeypatch.setattr(core.Client, "get_folders", get_folders or fake_get_folders)
-    monkeypatch.setattr(
-        core.Client,
-        "save_session_string",
-        save_session_string or fake_save_session_string,
-    )
 
 
 def setup_login_test(monkeypatch, core, dialogs):
@@ -131,9 +122,7 @@ def setup_login_test(monkeypatch, core, dialogs):
 
 
 def test_get_client_caching(tmp_path):
-    """get_client should return the same instance for the same key and different
-    instances for different keys.
-    """
+    """get_client 应为相同键返回同一实例，为不同键返回不同实例。"""
     import tg_signer.core as core
 
     name = "acct"
@@ -141,12 +130,11 @@ def test_get_client_caching(tmp_path):
     client2 = get_client(name=name, workdir=tmp_path)
     assert client1 is client2
 
-    # different name -> different key -> different instance
+    # 不同名称对应不同键和不同实例。
     client3 = get_client(name="other", workdir=tmp_path)
     assert client3 is not client1
 
-    key = str(pathlib.Path(tmp_path).joinpath(name).resolve())
-    assert key in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[client1.key] is client1
 
 
 def test_get_client_isolated_by_workdir(tmp_path):
@@ -155,6 +143,23 @@ def test_get_client_isolated_by_workdir(tmp_path):
 
     assert client1 is not client2
     assert client1.key != client2.key
+
+
+def test_get_client_reuses_same_session_string_across_aliases(tmp_path):
+    client1 = get_client(
+        name="first",
+        workdir=tmp_path / "one",
+        session_string="shared-session",
+        in_memory=True,
+    )
+    client2 = get_client(
+        name="second",
+        workdir=tmp_path / "two",
+        session_string="shared-session",
+        in_memory=True,
+    )
+
+    assert client1 is client2
 
 
 @pytest.mark.parametrize(
@@ -222,16 +227,17 @@ def test_chat_has_forum_topics_returns_false_for_direct_chat():
 async def test_client_context_manager_reference_counting_and_start_stop(
     monkeypatch, tmp_path
 ):
-    """Test that entering/exiting the async context manager updates reference
-    counts, calls start only once for nested entries, and calls stop after
-    the final exit. We monkeypatch start/stop to avoid network operations.
+    """验证进入和退出异步上下文管理器时会更新引用计数。
+
+    嵌套进入时只调用一次 start，并在最后退出后调用 stop。通过 monkeypatch
+    替换 start 和 stop，以避免网络操作。
     """
     import tg_signer.core as core
 
     start_stop_calls = []
 
     async def fake_start(self):
-        # small yield to ensure proper async behavior
+        # 主动让出一次事件循环，确保异步行为正确。
         await asyncio.sleep(0)
         start_stop_calls.append("start")
         self._fake_started = True
@@ -253,37 +259,38 @@ async def test_client_context_manager_reference_counting_and_start_stop(
     assert len(core._CLIENT_INSTANCES) == 1
     assert key in core._CLIENT_INSTANCES
 
-    # enter outer context
+    # 进入外层上下文。
     async with client as c1:
         assert c1 is client
-        # refcount should be 1
+        # 引用计数应为 1。
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-        # nested enter should not call start again
+        # 嵌套进入时不应再次调用 start。
         async with client as c2:
             assert c2 is client
             assert core._CLIENT_REFS[key] == 2
             assert getattr(client, "_fake_started", False) is True
 
-        # after inner exit refcount back to 1 and still started
+        # 退出内层上下文后引用计数恢复为 1，Client 仍保持启动。
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-    # after outer exit refcount should be 0 and stop should have been called
+    # 退出外层上下文后引用计数应为 0，并且应已调用 stop。
     assert core._CLIENT_REFS[key] == 0
     assert getattr(client, "_fake_started", False) is False
 
-    # ensure start and stop each called exactly once
+    # 确保 start 和 stop 都只调用一次。
     assert start_stop_calls.count("start") == 1
     assert start_stop_calls.count("stop") == 1
 
-    # instance should be removed from cache after stop
-    assert key not in core._CLIENT_INSTANCES
+    # 缓存已停止的实例，使同一 Server 进程中的后续 worker 可以为该 Telegram session
+    # 复用同一个 Client。
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
-async def test_client_context_manager_ignores_connection_error_during_start(
+async def test_client_context_manager_releases_lease_on_connection_error_during_start(
     monkeypatch, tmp_path
 ):
     import tg_signer.core as core
@@ -301,12 +308,14 @@ async def test_client_context_manager_ignores_connection_error_during_start(
     client = get_client(name="acct", workdir=tmp_path)
     key = client.key
 
-    async with client as current:
-        assert current is client
-        assert core._CLIENT_REFS[key] == 1
+    with pytest.raises(ConnectionError, match="temporary network issue"):
+        async with client:
+            pytest.fail("未启动的客户端不能进入上下文")
+    assert core._CLIENT_REFS[key] == 0
+    assert client._session_lease is None
 
     assert start_calls == 1
-    assert key not in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
@@ -336,19 +345,17 @@ async def test_client_context_manager_ignores_connection_error_during_stop(
         assert core._CLIENT_REFS[key] == 1
 
     assert stop_calls == 1
-    assert key not in core._CLIENT_INSTANCES
+    assert core._CLIENT_INSTANCES[key] is client
 
 
 @pytest.mark.asyncio
 async def test_login_bootstrap_is_shared_between_concurrent_workers(
     monkeypatch, signer_factory
 ):
-    """Concurrent workers with the same account should only perform one
-    get_me/get_dialogs login bootstrap.
-    """
+    """同一账户的并发 worker 应只执行一次 get_me/get_dialogs 登录初始化。"""
     import tg_signer.core as core
 
-    calls = {"get_me": 0, "get_dialogs": 0, "save_session_string": 0}
+    calls = {"get_me": 0, "get_dialogs": 0}
 
     async def fake_get_me(self):
         calls["get_me"] += 1
@@ -368,16 +375,11 @@ async def test_login_bootstrap_is_shared_between_concurrent_workers(
         )
         yield make_dialog(chat=chat)
 
-    async def fake_save_session_string(self):
-        calls["save_session_string"] += 1
-        await asyncio.sleep(0)
-
     patch_client_methods(
         monkeypatch,
         core,
         get_me=fake_get_me,
         get_dialogs=fake_get_dialogs,
-        save_session_string=fake_save_session_string,
     )
 
     signer1 = signer_factory(task_name="task_a")
@@ -392,7 +394,6 @@ async def test_login_bootstrap_is_shared_between_concurrent_workers(
 
     assert calls["get_me"] == 1
     assert calls["get_dialogs"] == 1
-    assert calls["save_session_string"] == 1
     assert signer1.user.id == signer2.user.id == 123456
 
 
@@ -451,9 +452,12 @@ async def test_login_loads_explicit_folder_chats(
     await signer.login(folder=folder_selector, print_chat=True)
 
     latest_chats_file = signer.get_user_dir(signer.user) / "latest_chats.json"
-    latest_chats = json.loads(latest_chats_file.read_text(encoding="utf-8"))
+    assert not latest_chats_file.exists()
     assert calls == {"get_dialogs": 0, "get_folders": 1}
-    assert [chat["id"] for chat in latest_chats] == [1001, 1002]
+    assert [line.split(",")[0] for line in outputs if line.startswith("id: ")] == [
+        "id: 1001",
+        "id: 1002",
+    ]
     assert any("Folder: id: 7, name: Sign" in str(message) for message in outputs)
 
 
@@ -1641,11 +1645,24 @@ def test_multi_run_skips_only_chat_with_ai_failure(
     failing.send_message = AsyncMock(side_effect=send_message)
     failing.run = partial(failing.run, only_once=True)
 
-    transport = httpx.MockTransport(lambda _: httpx.Response(status_code, json=payload))
+    # 让 OpenAI SDK 自行选择传输层，只在本机模拟 HTTP 响应。
+    class ModelResponse(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    server = HTTPServer(("127.0.0.1", 0), ModelResponse)
+    server.timeout = 5
+    thread = Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     client = AsyncOpenAI(
         api_key="test-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.AsyncClient(transport=transport),
+        base_url=f"http://127.0.0.1:{server.server_port}/v1",
         max_retries=0,
     )
     monkeypatch.setattr(ai_tools, "get_openai_client", lambda **_kwargs: client)
@@ -1659,6 +1676,8 @@ def test_multi_run_skips_only_chat_with_ai_failure(
         )
     finally:
         failing.loop.run_until_complete(client.close())
+        thread.join()
+        server.server_close()
 
     assert [call.args[:2] for call in failing.send_message.await_args_list] == [
         (1, "start"),
@@ -1673,3 +1692,19 @@ def test_multi_run_skips_only_chat_with_ai_failure(
     assert "聊天 1 签到失败，跳过当前聊天" in caplog.text
     assert expected_error in caplog.text
     assert "test secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_signer_does_not_count_timeout_or_callback_failure(signer_factory):
+    from tg_signer.core import WorkerError
+
+    worker = signer_factory()
+    action = ClickKeyboardByTextAction(text="签到")
+    chat = SignChatV3(chat_id=1, actions=[action])
+    with pytest.raises(WorkerError, match="等待签到消息超时"):
+        await worker.wait_for(chat, action, timeout=0)
+    assert not worker.context.waiter
+
+    worker.app.request_callback_answer = AsyncMock(side_effect=TimeoutError)
+    with pytest.raises(WorkerError, match="按钮回调失败"):
+        await worker.request_callback_answer(worker.app, 1, 2, "callback")

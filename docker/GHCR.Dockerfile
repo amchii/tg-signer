@@ -31,17 +31,20 @@ RUN pip install --no-cache-dir /tmp/*.whl && \
 
 WORKDIR /opt/tg-signer
 
-FROM cli AS webui
+FROM cli AS api
 
 WORKDIR /tmp/tg-signer-src
 COPY pyproject.toml README.md ./
 COPY tg_signer ./tg_signer
 
-RUN pip install --no-cache-dir ".[gui]" && \
+RUN pip install --no-cache-dir ".[api]" && \
     cd / && rm -rf /tmp/tg-signer-src
 
 EXPOSE 8080
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health/ready', timeout=2)"
+
 WORKDIR /opt/tg-signer
 
-CMD ["tg-signer", "webgui", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["tg-signer", "serve", "--host", "0.0.0.0", "--port", "8080"]

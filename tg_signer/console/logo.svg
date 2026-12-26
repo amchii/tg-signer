@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>tg-signer</title>
+  <path fill="#c9f26d" d="M20 0H56Q64 0 64 8V44Q64 64 44 64H8Q0 64 0 56V20Q0 0 20 0Z"/>
+  <g fill="#142f24">
+    <path d="M9 25 51 9Q57 7 55 13L44 50Q43 55 39 52L31 45 46 18 20 33 9 30Q3 28 9 25Z"/>
+    <path d="M46 18 21 52Q19 55 16.5 52.5L8 44Q6 42 8 40L10 38Q12 36 14 38L19 43Z"/>
+  </g>
+</svg>

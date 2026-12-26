@@ -18,10 +18,10 @@ sleep infinity
 
 - `ghcr.io/amchii/tg-signer:<tag>`
 - `ghcr.io/amchii/tg-signer:latest`（当推送合法 Docker tag 格式的 Git tag，例如 `v0.0.0`、`0.0.0`、`v0.0.0-beta` 时更新）
-- `ghcr.io/amchii/tg-signer:<tag>-webui`
-- `ghcr.io/amchii/tg-signer:latest-webui`（当推送合法 Docker tag 格式的 Git tag，例如 `v0.0.0`、`0.0.0`、`v0.0.0-beta` 时更新）
+- `ghcr.io/amchii/tg-signer:<tag>-api`
+- `ghcr.io/amchii/tg-signer:latest-api`（当推送合法 Docker tag 格式的 Git tag，例如 `v0.0.0`、`0.0.0`、`v0.0.0-beta` 时更新）
 
-其中基础镜像默认包含 `speedup` 所需的 `tgcrypto`，`-webui` 变体会额外安装 `gui` 额外依赖（当前包含 `nicegui`）并默认监听 `8080` 端口。
+其中基础镜像默认包含 `speedup` 所需的 `tgcrypto`，`-api` 变体会额外安装 FastAPI/Uvicorn，并默认在 `8080` 端口启动单 worker API Server。
 如果你需要使用国内镜像源或调整构建参数，仍然可以继续按下文方式在本地构建。
 
 ### 手动测试推送
@@ -31,7 +31,7 @@ sleep infinity
 - `ref`：要构建的分支、提交或 tag
 - `image_tag`：本次测试镜像要推送到 GHCR 的 tag，例如 `manual-test`、`pr-123`、`sha-abcdef`
 
-手动触发时只会推送你指定的测试 tag 和对应的 `-webui` tag，不会覆盖 `latest` 与 `latest-webui`。
+手动触发时只会推送你指定的测试 tag 和对应的 `-api` tag，不会覆盖 `latest` 与 `latest-api`。
 
 ### 直接运行预构建镜像
 
@@ -44,15 +44,18 @@ docker run -d --name tg-signer \
   ghcr.io/amchii/tg-signer:latest bash start.sh
 ```
 
-WebUI 镜像示例：
+API Server 镜像示例：
 
 ```sh
-docker run -d --name tg-signer-webui \
+docker run -d --name tg-signer-api \
   --volume $PWD:/opt/tg-signer \
   --publish 8080:8080 \
-  --env TG_SIGNER_GUI_AUTHCODE=change-me \
-  ghcr.io/amchii/tg-signer:latest-webui
+  --env TG_SIGNER_API_TOKEN=change-me \
+  ghcr.io/amchii/tg-signer:latest-api
 ```
+
+业务 API 和 OpenAPI 文档都使用 Bearer Token 鉴权。若不传
+`TG_SIGNER_API_TOKEN`，容器会在挂载目录的 `.signer/api.token` 自动生成 Token。
 
 ## 使用Dockerfile
 
