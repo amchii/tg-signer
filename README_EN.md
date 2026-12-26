@@ -431,8 +431,8 @@ Action 5:
 1. Enter the number of the action: 2
 2. Enter the dice emoji to send (for example 🎲, 🎯): 🎲
 3. Continue adding actions? (y/N): n
-Before running, set `OPENAI_API_KEY` and `OPENAI_BASE_URL` correctly via environment variables.
-The default model is "gpt-4o", and can be changed with `OPENAI_MODEL`.
+Set `OPENAI_API_KEY` or save your settings with `tg-signer llm-config`.
+The default model is `gpt-6-luna`. Use `OPENAI_MODEL` and `OPENAI_BASE_URL` to override the model and API endpoint.
 6. Delete the check-in message after N seconds (wait N seconds after sending before deleting; enter '0' for immediate deletion, or press Enter to keep it), N: 10
 ╔════════════════════════════════════════════════╗
 ║ Chat ID: 7661096533                            ║

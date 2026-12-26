@@ -379,7 +379,8 @@ tg-signer run linuxdo
 1. 输入对应的数字选择动作: 2
 2. 输入要发送的骰子（如 🎲, 🎯）: 🎲
 3. 是否继续添加动作？(y/N)：n
-在运行前请通过环境变量正确设置`OPENAI_API_KEY`, `OPENAI_BASE_URL`。默认模型为"gpt-4o", 可通过环境变量`OPENAI_MODEL`更改。
+请设置 `OPENAI_API_KEY`，或通过 `tg-signer llm-config` 保存配置。
+默认模型为 `gpt-6-luna`。可通过 `OPENAI_MODEL` 和 `OPENAI_BASE_URL` 自定义模型和接口地址。
 六. 等待N秒后删除签到消息（发送消息后等待进行删除, '0'表示立即删除, 不需要删除直接回车）, N: 10
 ╔════════════════════════════════════════════════╗
 ║ Chat ID: 7661096533                            ║

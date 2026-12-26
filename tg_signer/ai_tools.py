@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 from tg_signer.utils import UserInput, print_to_user
 
-DEFAULT_MODEL = "gpt-4o"
+DEFAULT_MODEL = "gpt-6-luna"
 
 
 class AIRequestError(RuntimeError):
@@ -134,7 +134,6 @@ class AITools:
         options: list[tuple[int, str]],
         client: "AsyncOpenAI" = None,
         model: str = None,
-        temperature=0.1,
     ) -> int:
         sys_prompt = """你是一个**图片识别助手**，可以根据提供的图片和问题选择出**唯一正确**的选项，如果你觉得每个都不对，也要给出一个你认为最符合的答案，以如下JSON格式输出你的回复：
     {
@@ -166,7 +165,6 @@ class AITools:
             model=model,
             response_format={"type": "json_object"},
             stream=False,
-            temperature=temperature,
         )
         message = completion.choices[0].message
         result = json_repair.loads(message.content)
@@ -178,7 +176,6 @@ class AITools:
         sys_prompt: str = """你是一个**答题助手**，可以根据用户的问题给出正确的回答，只需要回复答案，不要解释，不要输出任何其他内容。""",
         client: "AsyncOpenAI" = None,
         model: str = None,
-        temperature=0.1,
     ) -> str:
         model = model or self.default_model
         messages = []
@@ -191,7 +188,6 @@ class AITools:
             messages=messages,
             model=model,
             stream=False,
-            temperature=temperature,
         )
         return completion.choices[0].message.content.strip()
 
