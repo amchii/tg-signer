@@ -2,6 +2,18 @@
 
 ## 版本变动日志
 
+### 0.10.0b1
+
+- 用 FastAPI 和内置 Web 控制台替换 NiceGUI，可选依赖由 `gui` 改为 `api`。运行 `pip install "tg-signer[api]==0.10.0b1"` 安装预发布版，再运行 `tg-signer serve` 并访问 `http://127.0.0.1:8080/console/`。已弃用的 `webgui` 命令会启动新服务
+- 新增 `tg-signer server` 命令组，可通过 HTTP 管理签到、监控和自动化任务。控制台和命令行共用 API Token。默认情况下，服务首次启动时会将 Token 写入 `<workdir>/api.token`
+- 控制台支持登录 Telegram、导入会话、浏览最近对话和选择论坛话题，可用表单编辑签到动作和执行时间，保存后直接运行
+- 任务结束后保留最近 200 次运行记录，每次最多保存 500 条日志。服务重启后可查看历史记录并手动重启持久任务，服务不会自动恢复任务
+- 调整 Telegram 会话存储。普通模式使用 `.session`，`--in-memory` 仅在当前进程保留登录。程序不再自动读写 `.session_string` 文件，已有会话字符串仍可通过 `--session-string` 或 `TG_SESSION_STRING` 提供
+- 签到时若找不到指定的 Folder，记录警告并继续按配置中的 `chat_id` 执行，不扫描最近对话
+- 单次签到按对话报告结果。全部失败或未配置对话时，不写入当天的签到记录，`run-once` 和等待结果的 `server run-once` 返回非零退出码
+- 支持 Server酱 Max 的 `scx-` SendKey（#147）
+- Docker 镜像后缀由 `-webui` 改为 `-api`。本次预发布提供 `0.10.0b1` 和 `0.10.0b1-api`，仅稳定版更新 `latest` 和 `latest-api`
+
 ### 0.9.3
 
 - 修复单个聊天签到失败（例如大模型请求出错）导致整轮签到中断的问题。跳过失败的聊天后继续签到其余聊天，并清理消息等待状态（#146）
@@ -113,6 +125,18 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.10.0b1
+
+- Replace NiceGUI with FastAPI and a built-in web console. The `api` extra replaces `gui`. Install the prerelease with `pip install "tg-signer[api]==0.10.0b1"`, run `tg-signer serve`, and open `http://127.0.0.1:8080/console/`. The deprecated `webgui` command now starts the new server.
+- Add `tg-signer server` to manage check-in, monitoring, and automation tasks over HTTP. The console and CLI share an API token. By default, the server generates it in `<workdir>/api.token` on first startup.
+- Sign in to Telegram, import sessions, browse recent chats, and select forum topics in the console. Edit check-in actions and schedules in a form, then save and run the task.
+- Keep the last 200 finished task runs with up to 500 log entries each. After a server restart, you can review past runs and manually relaunch persistent tasks. Tasks never resume automatically.
+- Store Telegram sessions in `.session` files by default. With `--in-memory`, sessions last only for the current process. The app no longer reads or writes `.session_string` files automatically. You can still supply a session string via `--session-string` or `TG_SESSION_STRING`.
+- If the selected Telegram folder is missing, log a warning and continue checking in using the configured chat IDs without scanning recent chats.
+- Report check-in results per chat. If all chats fail or none are configured, skip writing the daily record and return a nonzero exit code from `run-once` and from `server run-once` when waiting for results.
+- Support ServerChan Max SendKeys with the `scx-` prefix (#147).
+- Switch the Docker image suffix from `-webui` to `-api`. This prerelease provides `0.10.0b1` and `0.10.0b1-api`. Only stable releases update `latest` and `latest-api`.
 
 ### 0.9.3
 
