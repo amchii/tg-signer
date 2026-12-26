@@ -39,6 +39,15 @@ from tg_signer.core import (
     get_client,
     readable_chat,
 )
+from tg_signer.utils import UserInput
+
+
+def test_signer_cli_configures_prompts_per_action(signer_factory, monkeypatch):
+    answers = iter(["1", "checkin", "y", "4", "看中间", "y", "5", "忽略编号", "n"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    actions = signer_factory()._ask_actions(UserInput())
+    assert actions[1].prompt == "看中间"
+    assert actions[2].prompt == "忽略编号"
 
 
 class TestBaseUserWorker:
@@ -1098,12 +1107,13 @@ async def test_reply_by_calculation_problem_clicks_caption_inline_answer(
     )
 
     ok = await signer._reply_by_calculation_problem(
-        ReplyByCalculationProblemAction(),
+        ReplyByCalculationProblemAction(prompt="忽略题号"),
         message,
     )
 
     assert ok is True
     ai_tools.calculate_problem.assert_awaited_once()
+    assert ai_tools.calculate_problem.await_args.kwargs == {"sys_prompt": "忽略题号"}
     query = ai_tools.calculate_problem.await_args.args[0]
     assert "17 - 9 = ?" in query
     assert "可选答案" in query
@@ -1235,7 +1245,7 @@ async def test_reply_by_calculation_problem_sends_caption_answer_without_keyboar
     )
 
     assert ok is True
-    ai_tools.calculate_problem.assert_awaited_once_with("17 - 9 = ?")
+    ai_tools.calculate_problem.assert_awaited_once_with("17 - 9 = ?", sys_prompt=None)
     signer.send_message.assert_awaited_once_with(123, "8", message_thread_id=1)
     signer.request_callback_answer.assert_not_awaited()
 
@@ -1271,6 +1281,7 @@ async def test_choose_option_by_image_uses_caption_and_option_index(signer_facto
         b"image-bytes",
         "请点击图中的物品",
         [(0, "手机"), (1, "电视盒子")],
+        sys_prompt=None,
     )
     signer.request_callback_answer.assert_awaited_once_with(
         signer.app,
@@ -1314,7 +1325,7 @@ async def test_choose_option_by_image_uses_previous_photo_for_split_keyboard(
     )
 
     ok = await signer._choose_option_by_image(
-        ChooseOptionByImageAction(),
+        ChooseOptionByImageAction(prompt="只看图中间的物品"),
         button_message,
         [photo_message, button_message],
     )
@@ -1325,6 +1336,7 @@ async def test_choose_option_by_image_uses_previous_photo_for_split_keyboard(
         b"image-bytes",
         "请选择图中的物品",
         [(0, "手机"), (1, "电视盒子")],
+        sys_prompt="只看图中间的物品",
     )
     signer.request_callback_answer.assert_awaited_once_with(
         signer.app,

@@ -395,6 +395,25 @@ tg-signer run linuxdo
 
 Then follow the prompts to configure it.
 
+#### Custom prompts for image and math questions
+
+In the console's check-in editor or the interactive CLI, set a system prompt for
+each image selection (action 4) or math question (action 5). Leave `prompt` blank
+or omit it to use the default. You can also edit the chat's `actions` array directly.
+
+```json
+[
+  {"action": 1, "text": "checkin"},
+  {"action": 4, "prompt": "Identify the central object. Ignore backgrounds and watermarks."},
+  {"action": 5, "prompt": "Ignore question numbers. Solve only the expression on the last line."}
+]
+```
+
+Each prompt replaces the default instructions for that action. The app supplies
+the question and available options. For image questions it also supplies the
+image and JSON output instructions. For math questions with buttons, the model
+is asked to return the exact text of the selected option.
+
 #### Example
 
 ```text
@@ -422,11 +441,13 @@ Action 2:
 Action 3:
 1. Enter the number of the action: 4
 Image recognition uses the configured LLM. Make sure your model supports image input.
-2. Continue adding actions? (y/N): y
+2. Image prompt (leave blank for the default): Identify the central object. Ignore backgrounds and watermarks.
+3. Continue adding actions? (y/N): y
 Action 4:
 1. Enter the number of the action: 5
 Math questions are answered by the configured LLM.
-2. Continue adding actions? (y/N): y
+2. Math prompt (leave blank for the default): Ignore question numbers. Solve only the expression on the last line.
+3. Continue adding actions? (y/N): y
 Action 5:
 1. Enter the number of the action: 2
 2. Enter the dice emoji to send (for example 🎲, 🎯): 🎲

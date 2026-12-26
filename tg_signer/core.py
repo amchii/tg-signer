@@ -1417,10 +1417,18 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     print_to_user(
                         "图片识别将使用大模型回答，请确保大模型支持图片识别。"
                     )
-                    actions.append(ChooseOptionByImageAction())
+                    prompt = local_input_(
+                        "图片题提示词（留空使用默认提示词）: "
+                    ).strip()
+                    actions.append(ChooseOptionByImageAction(prompt=prompt or None))
                 elif action == SupportAction.REPLY_BY_CALCULATION_PROBLEM:
                     print_to_user("计算题将使用大模型回答。")
-                    actions.append(ReplyByCalculationProblemAction())
+                    prompt = local_input_(
+                        "计算题提示词（留空使用默认提示词）: "
+                    ).strip()
+                    actions.append(
+                        ReplyByCalculationProblemAction(prompt=prompt or None)
+                    )
                 else:
                     raise ValueError(f"不支持的动作: {action}")
                 if local_input_("是否继续添加动作？(y/N)：").strip().lower() != "y":
@@ -1853,7 +1861,9 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     f"可选答案：{json.dumps(options, ensure_ascii=False)}\n"
                     "请只从可选答案中选择最匹配的一项，并原样回复该选项文本。"
                 )
-            answer = await self.get_ai_tools().calculate_problem(query)
+            answer = await self.get_ai_tools().calculate_problem(
+                query, sys_prompt=action.prompt
+            )
             answer = answer.strip()
             self.log(f"回答为: {answer}")
             if option_to_btn:
@@ -1934,6 +1944,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 image_bytes,
                 query,
                 list(enumerate(options)),
+                sys_prompt=action.prompt,
             )
             if result_index < 0 or result_index >= len(buttons):
                 self.log("图片识别返回的选项序号无效", level="WARNING")

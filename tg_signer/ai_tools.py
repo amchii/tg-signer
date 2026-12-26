@@ -14,6 +14,14 @@ if TYPE_CHECKING:
 from tg_signer.utils import UserInput, print_to_user
 
 DEFAULT_MODEL = "gpt-6-luna"
+DEFAULT_IMAGE_PROMPT = (
+    "你是一个**图片识别助手**，可以根据提供的图片和问题选择出**唯一正确**的选项，"
+    "如果你觉得每个都不对，也要给出一个你认为最符合的答案。"
+)
+DEFAULT_CALCULATION_PROMPT = (
+    "你是一个**答题助手**，可以根据用户的问题给出正确的回答，"
+    "只需要回复答案，不要解释，不要输出任何其他内容。"
+)
 
 
 class AIRequestError(RuntimeError):
@@ -134,14 +142,14 @@ class AITools:
         options: list[tuple[int, str]],
         client: "AsyncOpenAI" = None,
         model: str = None,
+        sys_prompt: str | None = None,
     ) -> int:
-        sys_prompt = """你是一个**图片识别助手**，可以根据提供的图片和问题选择出**唯一正确**的选项，如果你觉得每个都不对，也要给出一个你认为最符合的答案，以如下JSON格式输出你的回复：
-    {
-      "option": 1,  // 整数，表示选项的序号，从0开始。
-      "reason": "这么选择的原因，30字以内"
-    }
-    option字段表示你选择的选项。
-    """
+        instruction = (sys_prompt or "").strip() or DEFAULT_IMAGE_PROMPT
+        sys_prompt = (
+            f"{instruction}\n\n"
+            '请只输出 JSON，例如 {"option": 0, "reason": "选择原因"}。'
+            "option 是从 0 开始的整数选项序号，reason 限 30 字以内。"
+        )
         model = model or self.default_model
         text_query = f"问题为：{query}, 选项为：{json.dumps(options)}。"
         messages = [
@@ -173,16 +181,17 @@ class AITools:
     async def calculate_problem(
         self,
         query: str,
-        sys_prompt: str = """你是一个**答题助手**，可以根据用户的问题给出正确的回答，只需要回复答案，不要解释，不要输出任何其他内容。""",
+        sys_prompt: str | None = None,
         client: "AsyncOpenAI" = None,
         model: str = None,
     ) -> str:
         model = model or self.default_model
-        messages = []
-        if sys_prompt:
-            messages.append({"role": "system", "content": sys_prompt})
+        sys_prompt = (sys_prompt or "").strip() or DEFAULT_CALCULATION_PROMPT
         text = f"问题是: {query}\n\n只需要给出答案，不要解释，不要输出任何其他内容。The answer is:"
-        messages.append({"role": "user", "content": text})
+        messages = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": text},
+        ]
         completion = await self._create_completion(
             client,
             messages=messages,

@@ -92,6 +92,20 @@ def test_console_and_static_assets_are_served_without_api_token(api_client):
     assert 'src="/console/logo.svg"' in console.text
 
 
+def test_signer_action_prompts_round_trip(api_client):
+    actions = [
+        {"action": 1, "text": "checkin"},
+        {"action": 4, "prompt": "只看中间\n忽略背景"},
+        {"action": 5, "prompt": "只算最后一行"},
+    ]
+    payload = signer_payload()
+    payload["chats"] = [{"chat_id": 123, "actions": actions}]
+    path = "/api/v1/configs/signer/daily"
+    assert api_client.put(path, headers=AUTH, json=payload).status_code == 200
+    saved = api_client.get(path, headers=AUTH).json()["payload"]
+    assert saved["chats"][0]["actions"] == actions
+
+
 def test_signer_schedule_validation(api_client):
     path = "/api/v1/configs/signer/daily"
     payload = signer_payload()

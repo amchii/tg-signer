@@ -75,6 +75,7 @@ export function renderSignerForm(root, config, { element, changed, pick }) {
       const next = { action: kind };
       if (kind === 1 || kind === 3) next.text = action.text ?? "";
       if (kind === 2) next.dice = DICE[0];
+      if (kind === 4 || kind === 5) next.prompt = action.prompt ?? null;
       steps[index] = next;
       redraw();
     });
@@ -93,7 +94,14 @@ export function renderSignerForm(root, config, { element, changed, pick }) {
       });
       detail.setAttribute("aria-label", "Dice 表情");
     } else {
-      detail = element("small", {}, "需在服务端配置 AI");
+      const image = action.action === 4;
+      const prompt = element("textarea", { rows: 2, placeholder: "留空使用默认提示词" });
+      prompt.value = action.prompt ?? "";
+      prompt.oninput = () => { action.prompt = prompt.value || null; changed(config); };
+      detail = field(image ? "图片题提示词（可选）" : "计算题提示词（可选）", prompt);
+      detail.append(element("small", {}, image
+        ? "需配置支持图片的 AI。程序会自动附加选项序号的输出格式。"
+        : "需在服务端配置 AI。程序会自动提供题目和可选答案。"));
     }
     return element("div", { className: "action-row field" },
       type, detail, row(

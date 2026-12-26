@@ -487,7 +487,7 @@ async def test_captcha_actions_use_parsed_keyboard_and_download(
         )
 
     ai_tools.choose_option_by_image.assert_awaited_once_with(
-        b"image", "Choose the item", [(0, "Phone"), (1, "TV")]
+        b"image", "Choose the item", [(0, "Phone"), (1, "TV")], sys_prompt=None
     )
     callback = next(
         q

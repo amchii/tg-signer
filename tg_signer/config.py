@@ -240,12 +240,14 @@ class ChooseOptionByImageAction(SignAction):
     action: Literal[SupportAction.CHOOSE_OPTION_BY_IMAGE] = (
         SupportAction.CHOOSE_OPTION_BY_IMAGE
     )
+    prompt: str | None = Field(default=None, repr=False)
 
 
 class ReplyByCalculationProblemAction(SignAction):
     action: Literal[SupportAction.REPLY_BY_CALCULATION_PROBLEM] = (
         SupportAction.REPLY_BY_CALCULATION_PROBLEM
     )
+    prompt: str | None = Field(default=None, repr=False)
 
 
 ActionT: TypeAlias = Union[
