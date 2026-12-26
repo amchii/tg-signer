@@ -2,6 +2,15 @@
 
 ## 版本变动日志
 
+### 0.10.0b2
+
+- API Server 重启时自动恢复运行中的持久任务，核对 Telegram 用户 ID 并创建独立的运行记录和日志。一次性任务、已手动停止或已结束的任务不会恢复。恢复自动化任务时会再次执行 `startup` 触发器，可能发送消息
+- 恢复签到任务时根据最近一次成功记录和 Cron 判断是否到期，避免跨日重启导致提前签到。更新恢复列表失败时记录警告，仍可停止任务和保存历史
+- CLI、API Server 和 Web 控制台合并为一个 Docker 镜像 `ghcr.io/amchii/tg-signer:0.10.0b2`，默认启动 API Server。升级时请去掉 `-api` 后缀。运行长期 CLI 任务时可用 `--no-healthcheck` 关闭 HTTP 健康检查
+- 默认模型改为 `gpt-6-luna`，图片题和计算题请求不再指定 `temperature`。保留用户已配置的模型和接口地址
+- 图片题和计算题支持按动作设置 `prompt`，可在命令行、控制台或 JSON 中配置。留空使用默认提示词，控制台切换这两种题型时保留已填写的内容
+- 控制台顶部新增 GitHub 仓库链接
+
 ### 0.10.0b1
 
 - 用 FastAPI 和内置 Web 控制台替换 NiceGUI，可选依赖由 `gui` 改为 `api`。运行 `pip install "tg-signer[api]==0.10.0b1"` 安装预发布版，再运行 `tg-signer serve` 并访问 `http://127.0.0.1:8080/console/`。已弃用的 `webgui` 命令会启动新服务
@@ -125,6 +134,15 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.10.0b2
+
+- Automatically resume active persistent tasks after an API Server restart. Each task verifies the Telegram user ID and starts a new run with its own log. One-shot, manually stopped, and finished tasks stay stopped. Automation `startup` triggers run again and may send messages.
+- Use the last successful check-in and the Cron schedule to avoid early check-ins after a restart across midnight. If saving the recovery list fails, warn the user and continue stopping tasks and saving history.
+- Ship the CLI, API Server, and web console in one Docker image, `ghcr.io/amchii/tg-signer:0.10.0b2`. Drop the `-api` suffix when upgrading. The API Server starts by default. For long-running CLI tasks, use `--no-healthcheck` to disable the HTTP health check.
+- Default to `gpt-6-luna` and omit `temperature` for image and math requests. Existing model and endpoint overrides still apply.
+- Set a per-action `prompt` for image and math questions in the CLI, console, or JSON. Leave it blank to use the default. The console keeps the prompt when switching between these two actions.
+- Add a GitHub repository link to the console header.
 
 ### 0.10.0b1
 
