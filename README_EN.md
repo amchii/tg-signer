@@ -42,11 +42,13 @@ pip install "tg-signer[api]"
 
 #### GitHub Container Registry
 
-Two prebuilt images are published on GitHub Container Registry:
-`ghcr.io/amchii/tg-signer:<tag>` (CLI) and
-`ghcr.io/amchii/tg-signer:<tag>-api` (CLI + API Server).
-Only stable releases update `latest` and `latest-api`. To try a prerelease, use its
-version tag, such as `0.10.0b1-api`.
+`ghcr.io/amchii/tg-signer:<tag>` includes the CLI, API Server, and web console.
+The container starts the API Server on port `8080` by default. To run the CLI,
+append a command such as `tg-signer list` after the image name. For long-running
+CLI tasks, pass `--no-healthcheck` before the image name to disable the HTTP health check.
+
+Only stable releases update `latest`. When upgrading from `0.10.0b1` to a later
+version, drop the `-api` suffix from the image tag.
 
 #### Local
 

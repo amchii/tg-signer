@@ -1,64 +1,66 @@
-## 先决条件
+## 使用预构建镜像
 
-工作目录下添加`start.sh`:
+GitHub Container Registry 每个新版本发布一个镜像 `ghcr.io/amchii/tg-signer:<tag>`，
+包含 CLI、API Server、Web 控制台和 `tgcrypto`，支持 `linux/amd64` 和 `linux/arm64`。
+只有推送 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版 Git 标签时才会更新 `latest`。
+
+以下示例请将 `<tag>` 换成实际版本号。已发布的 `0.10.0b1` 仍使用双镜像，
+该版本的 API Server 请用 `0.10.0b1-api`，升级到后续版本时去掉 `-api` 后缀。
+
+### 启动 API Server 和 Web 控制台
+
+默认启动单 worker API Server，无需准备 `start.sh`。
 
 ```sh
-pip install -U tg-signer
+image='ghcr.io/amchii/tg-signer:<tag>'
+docker run -d --name tg-signer \
+  --volume "$PWD:/opt/tg-signer" \
+  --publish 127.0.0.1:8080:8080 \
+  "$image"
+```
 
+打开 [Web 控制台](http://127.0.0.1:8080/console/)，输入挂载目录下 `.signer/api.token` 中自动生成的 Token。
+也可以在启动容器时通过 `TG_SIGNER_API_TOKEN` 指定 Token。容器通过 `/api/v1/health/ready` 检查服务状态。
+
+### 运行 CLI
+
+如果上面的服务已经启动，可用 `docker exec tg-signer tg-signer server tasks` 查看托管任务。
+
+要独立运行 CLI，在镜像名后追加命令即可覆盖默认启动命令。长期运行 CLI 任务时加上 `--no-healthcheck`，
+避免 Docker 在没有 HTTP 服务时将容器标为不健康。
+
+```sh
+docker run --rm --volume "$PWD:/opt/tg-signer" "$image" tg-signer list
+docker run -d --name tg-signer-cli --no-healthcheck \
+  --volume "$PWD:/opt/tg-signer" \
+  "$image" tg-signer run my_sign
+```
+
+### 手动测试推送
+
+在 GitHub Actions 中手动运行 `Publish Docker Image`，将 `ref` 设为要构建的分支、提交或标签，
+将 `image_tag` 设为测试标签（例如 `manual-test`）。只推送指定标签，不更新 `latest`，也不触发 PyPI 发布。
+
+## 本地构建
+
+在仓库根目录执行以下命令可用当前源码构建与 GHCR 相同的镜像。
+
+```sh
+docker build -f docker/GHCR.Dockerfile -t tg-signer:local .
+```
+
+### 使用 PyPI 安装包和启动脚本
+
+下面的 `Dockerfile`、`CN.Dockerfile` 和 Compose 示例在 `docker/` 目录中运行。
+先在该目录创建 `start.sh`。
+
+```sh
 # 首次配置时使用，后续注释掉
 sleep infinity
 
 # 配置完成后取消注释
 # tg-signer run mytasks
 ```
-
-## 使用预构建镜像
-
-发布版本会同步到 GitHub Container Registry：
-
-- CLI 镜像 `ghcr.io/amchii/tg-signer:<tag>`
-- API Server 镜像 `ghcr.io/amchii/tg-signer:<tag>-api`
-
-只有推送 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版 Git 标签时，才会同时更新 `latest` 和 `latest-api`。
-预发布版本只推送对应的版本标签，例如 `0.10.0b1` 和 `0.10.0b1-api`。
-
-其中基础镜像默认包含 `speedup` 所需的 `tgcrypto`，`-api` 变体会额外安装 FastAPI/Uvicorn，并默认在 `8080` 端口启动单 worker API Server。
-如果你需要使用国内镜像源或调整构建参数，仍然可以继续按下文方式在本地构建。
-
-### 手动测试推送
-
-如果你只想测试 Docker 镜像，而不想因为推送 Git tag 触发 PyPI 发布，可以在 GitHub Actions 中手动运行 `Publish Docker Image` workflow：
-
-- `ref`：要构建的分支、提交或 tag
-- `image_tag`：本次测试镜像要推送到 GHCR 的 tag，例如 `manual-test`、`pr-123`、`sha-abcdef`
-
-手动触发时只会推送你指定的测试 tag 和对应的 `-api` tag，不会覆盖 `latest` 与 `latest-api`。
-
-### 直接运行预构建镜像
-
-CLI 镜像示例：
-
-```sh
-docker run -d --name tg-signer \
-  --volume $PWD:/opt/tg-signer \
-  --env TG_PROXY=socks5://172.17.0.1:7890 \
-  ghcr.io/amchii/tg-signer:latest bash start.sh
-```
-
-API Server 镜像示例：
-
-```sh
-docker run -d --name tg-signer-api \
-  --volume $PWD:/opt/tg-signer \
-  --publish 8080:8080 \
-  --env TG_SIGNER_API_TOKEN=change-me \
-  ghcr.io/amchii/tg-signer:0.10.0b1-api
-```
-
-业务 API 和 OpenAPI 文档都使用 Bearer Token 鉴权。若不传
-`TG_SIGNER_API_TOKEN`，容器会在挂载目录的 `.signer/api.token` 自动生成 Token。
-
-## 使用Dockerfile
 
 * ### 构建镜像：
 

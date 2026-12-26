@@ -650,12 +650,10 @@ NiceGUI 移除后删除：
 
 ## 13. Docker 与发布
 
-- Docker `webui` target 改为 `api`。
-- 容器启动命令改为 `tg-signer serve --host 0.0.0.0 --port 8080`。
-- API 镜像使用 `-api` 标签。
-- 兼容期内可继续发布 `-webui` 标签，但应指向同一 API 镜像并标记弃用。
-- 容器必须通过环境变量注入 `TG_SIGNER_API_TOKEN`。
-- 健康检查使用 `/api/v1/health/ready`。
+- GHCR 每个版本发布一个多架构镜像 `ghcr.io/amchii/tg-signer:<tag>`，包含 CLI、API Server 和 Web 控制台。只有稳定版更新 `latest`。
+- 默认启动 `tg-signer serve --host 0.0.0.0 --port 8080`，健康检查使用 `/api/v1/health/ready`。
+- 可通过 `TG_SIGNER_API_TOKEN` 或 `TG_SIGNER_API_TOKEN_FILE` 指定 Token，默认在工作目录生成 `api.token`。
+- 覆盖默认命令运行长期 CLI 任务时，使用 `docker run --no-healthcheck` 关闭 HTTP 健康检查。
 
 ## 14. 测试范围
 
