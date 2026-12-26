@@ -45,6 +45,8 @@ pip install "tg-signer[api]"
 Two prebuilt images are published on GitHub Container Registry:
 `ghcr.io/amchii/tg-signer:<tag>` (CLI) and
 `ghcr.io/amchii/tg-signer:<tag>-api` (CLI + API Server).
+Only stable releases update `latest` and `latest-api`. To try a prerelease, use its
+version tag, such as `0.10.0b1-api`.
 
 #### Local
 

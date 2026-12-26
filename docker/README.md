@@ -16,10 +16,11 @@ sleep infinity
 
 发布版本会同步到 GitHub Container Registry：
 
-- `ghcr.io/amchii/tg-signer:<tag>`
-- `ghcr.io/amchii/tg-signer:latest`（当推送合法 Docker tag 格式的 Git tag，例如 `v0.0.0`、`0.0.0`、`v0.0.0-beta` 时更新）
-- `ghcr.io/amchii/tg-signer:<tag>-api`
-- `ghcr.io/amchii/tg-signer:latest-api`（当推送合法 Docker tag 格式的 Git tag，例如 `v0.0.0`、`0.0.0`、`v0.0.0-beta` 时更新）
+- CLI 镜像 `ghcr.io/amchii/tg-signer:<tag>`
+- API Server 镜像 `ghcr.io/amchii/tg-signer:<tag>-api`
+
+只有推送 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版 Git 标签时，才会同时更新 `latest` 和 `latest-api`。
+预发布版本只推送对应的版本标签，例如 `0.10.0b1` 和 `0.10.0b1-api`。
 
 其中基础镜像默认包含 `speedup` 所需的 `tgcrypto`，`-api` 变体会额外安装 FastAPI/Uvicorn，并默认在 `8080` 端口启动单 worker API Server。
 如果你需要使用国内镜像源或调整构建参数，仍然可以继续按下文方式在本地构建。
@@ -51,7 +52,7 @@ docker run -d --name tg-signer-api \
   --volume $PWD:/opt/tg-signer \
   --publish 8080:8080 \
   --env TG_SIGNER_API_TOKEN=change-me \
-  ghcr.io/amchii/tg-signer:latest-api
+  ghcr.io/amchii/tg-signer:0.10.0b1-api
 ```
 
 业务 API 和 OpenAPI 文档都使用 Bearer Token 鉴权。若不传

@@ -74,12 +74,16 @@ jobs:
             echo "Unsupported Docker tag format: ${ref_name}" >&2
             exit 1
           fi
+          if [[ "${ref_name}" == "latest" || "${ref_name}" == "latest-api" ]]; then
+            echo "Docker tag reserved for stable releases: ${ref_name}" >&2
+            exit 1
+          fi
 
           {
             echo "version_tag=${ref_name}${{ matrix.tag_suffix }}"
             echo "tags<<EOF"
             echo "${image}:${ref_name}${{ matrix.tag_suffix }}"
-            if [[ "${EVENT_NAME}" == "push" ]]; then
+            if [[ "${EVENT_NAME}" == "push" && "${ref_name}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "${image}:${{ matrix.latest_tag }}"
             fi
             echo "EOF"

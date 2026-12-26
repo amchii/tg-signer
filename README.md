@@ -44,6 +44,7 @@ pip install "tg-signer[api]"
 
 #### GitHub Container Registry
 在 GitHub Container Registry 提供了两种预构建镜像：`ghcr.io/amchii/tg-signer:<tag>`（CLI）和 `ghcr.io/amchii/tg-signer:<tag>-api`（CLI + API Server）。
+只有稳定版会更新 `latest` 和 `latest-api`。试用预发布版时请指定版本标签，例如 `0.10.0b1-api`。
 
 #### 本地
 如果需要自行构建镜像，本地 build 方式仍然保留，见 [docker](./docker) 目录下的 Dockerfile 和 [README](./docker/README.md) 。
