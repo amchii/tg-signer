@@ -193,10 +193,13 @@ def test_task_start_duplicate_stop_and_config_conflict(
         )
 
 
-def test_restart_keeps_history_and_requires_manual_start(api_settings, monkeypatch):
+def test_restart_restores_persistent_task_with_separate_history(
+    api_settings, monkeypatch
+):
     starts = []
 
     async def run(_self, spec, stop_event):
+        spec.on_login(123456)
         starts.append(spec.task_name)
         spec.on_progress("INFO", "等待下次签到")
         await stop_event.wait()
@@ -220,16 +223,24 @@ def test_restart_keeps_history_and_requires_manual_start(api_settings, monkeypat
         assert previous["status"] == "stopped"
         assert previous["finished_at"]
         assert all(previous[key] == value for key, value in payload.items())
-        assert client.get("/api/v1/tasks").json() == [previous]
+        current, old = client.get("/api/v1/tasks").json()
+        assert old == previous
+        assert current["id"] != previous["id"]
+        assert current["status"] == "running"
+        assert all(current[key] == value for key, value in payload.items())
         log = client.get(path + "/logs").json()
         assert "等待下次签到" in str(log)
         assert "服务正在关闭" in str(log)
         assert log["lines"][-1].endswith("任务已停止")
-        assert starts == ["daily"]
-        new_task = client.post("/api/v1/tasks", json=payload)
-        assert new_task.status_code == 201
-        assert new_task.json()["id"] != task["id"]
+        current_path = f"/api/v1/tasks/{current['id']}"
+        assert "自动恢复" in client.get(current_path + "/logs").text
+        assert client.post("/api/v1/tasks", json=payload).status_code == 409
+        assert client.post(current_path + "/stop").json()["status"] == "stopped"
         assert client.get(path + "/logs").json() == log
+
+    with TestClient(create_app(api_settings), headers=AUTH) as client:
+        tasks = client.get("/api/v1/tasks").json()
+        assert [task["status"] for task in tasks] == ["stopped", "stopped"]
     assert starts == ["daily", "daily"]
 
 

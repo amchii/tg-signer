@@ -66,6 +66,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 session_dir=settings.session_dir,
                 proxy=settings.proxy,
                 session_string=settings.session_string,
+                fixed_account=settings.account if settings.session_string else None,
                 in_memory=settings.in_memory,
             )
             manager = TaskManager(
@@ -79,8 +80,9 @@ def create_app(settings: ApiSettings) -> FastAPI:
             app.state.runtime = runtime
             app.state.logins = LoginManager(runtime)
             app.state.logs = {log.name: log for log in (sign_log, manager.task_log)}
-            app.state.ready = True
             try:
+                await manager.restore()
+                app.state.ready = True
                 yield
             finally:
                 app.state.ready = False

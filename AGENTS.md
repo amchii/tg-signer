@@ -15,7 +15,7 @@
 - Python 最低版本为 3.10；持续集成覆盖 3.10、3.11、3.12，新增代码需保持兼容。
 - 命令行使用 Click，配置使用 Pydantic，Telegram 客户端依赖 Kurigram，但导入名仍为 `pyrogram`。
 - API Server 使用 FastAPI 和 Uvicorn，每个工作目录只允许一个单 worker 服务进程。常规 CLI 命令应能在未安装 API 依赖时独立运行。
-- `tg-signer serve` 启动服务，内置控制台和 `tg-signer server` 子命令通过 HTTP 管理任务。任务状态保存在进程内，服务重启后不自动恢复。
+- `tg-signer serve` 启动服务，内置控制台和 `tg-signer server` 子命令通过 HTTP 管理任务。服务重启时从工作目录的 `active_tasks.json` 自动恢复运行中的持久任务，一次性任务不恢复。
 - 依赖和工具配置以 `pyproject.toml` 为准，测试矩阵见 `tox.ini` 和 `.github/workflows/test.yml`。
 
 ## 主要目录与文件

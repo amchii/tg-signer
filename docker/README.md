@@ -22,6 +22,9 @@ docker run -d --name tg-signer \
 打开 [Web 控制台](http://127.0.0.1:8080/console/)，输入挂载目录下 `.signer/api.token` 中自动生成的 Token。
 也可以在启动容器时通过 `TG_SIGNER_API_TOKEN` 指定 Token。容器通过 `/api/v1/health/ready` 检查服务状态。
 
+容器重启或重建时复用同一挂载目录，API Server 会自动恢复之前运行中的持久任务。
+若不希望某个任务恢复，请在关闭容器前先停止该任务。一次性任务不会恢复。
+
 ### 运行 CLI
 
 如果上面的服务已经启动，可用 `docker exec tg-signer tg-signer server tasks` 查看托管任务。

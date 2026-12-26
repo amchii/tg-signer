@@ -9,7 +9,7 @@
 - 保留当前全部 CLI 功能及默认使用方式。
 - API Server 与 Telegram 任务运行在同一个 Python 进程中。
 - API Server 启动后，可以执行一次性操作，也可以启动、停止和查看持续任务。
-- 第一阶段的“持续任务”生命周期与 API Server 进程一致，不包含跨重启自动恢复。
+- API Server 重启时自动恢复退出前仍在运行的持续任务。
 - Web 前端只作为 API 客户端，不再依赖 NiceGUI。
 - CLI 默认继续直接调用现有 Python 能力，仅新增一组用于控制 API Server 的命令。
 - 复用现有配置模型、Telegram Client、限流、FloodWait 和 SQLite 签到记录能力。
@@ -19,7 +19,7 @@
 - 不把所有 CLI 命令强制改造成 HTTP 客户端。
 - 不引入 JSON-RPC、统一 SDK、LocalBackend/HttpBackend 等额外抽象。
 - 不支持多个 Uvicorn worker 共同管理 Telegram 任务。
-- 第一阶段不实现任务队列、跨进程调度或 Server 重启后的任务自动恢复。
+- 第一阶段不实现任务队列或跨进程调度。
 - 控制台保持轻量，不建立独立 Node.js 构建链或单独的前端部署服务。
 
 ### 1.1 第一阶段决策摘要
@@ -28,7 +28,7 @@
 | --- | --- |
 | 现有 CLI | 保持直接调用 Python 业务能力，不强制经过 HTTP |
 | Web / Server CLI | 作为 FastAPI 客户端，通过 `/api/v1/*` 控制服务 |
-| 任务状态 | 运行中的任务由进程管理，终态和单次运行日志写入 SQLite |
+| 任务状态 | 进程管理运行状态，持久任务启动参数保存到 `active_tasks.json`，终态和单次运行日志写入 SQLite |
 | Telegram Client | 同进程共享，跨进程使用 Session Lease 排他 |
 | Server 并发 | 一个 workdir 一个 Server，Uvicorn 固定单 worker |
 | 安全 | 默认 loopback，业务 API 始终要求 Token |
@@ -238,7 +238,7 @@ async with httpx2.AsyncClient(base_url=api_url) as client:
 
 ### 6.1 数据模型
 
-服务启动时从 SQLite 加载历史记录，运行中的任务由内存任务表管理。
+服务启动时从 SQLite 加载历史记录，再从 `active_tasks.json` 恢复持久任务。
 
 ```python
 @dataclass
@@ -263,6 +263,7 @@ class ManagedTask:
 
 ```python
 class TaskManager:
+    async def restore(): ...
     async def start(...): ...
     async def stop(task_id: str): ...
     def list(self): ...
@@ -333,9 +334,16 @@ class TaskManager:
 启动参数、起止时间、终态、签到汇总、警告、脱敏错误和单次运行日志。不会保存
 `asyncio.Task`、会话凭据、定时消息正文或原始响应。全局日志仍只保存在内存中。
 
-历史记录不占用活跃任务的唯一键。重启服务只读取记录，不创建 Worker 或连接 Telegram。
-控制台的「重新启动」会预填持久任务的启动表单，确认后向现有启动接口提交请求，
-生成新的任务 ID 并使用当前配置。
+持久任务首次登录后，将类型、账户、Telegram 用户 ID、配置名称、扫描对话数和 Folder
+原子写入工作目录的 `active_tasks.json`。用户请求停止、任务自行结束或失败时移除。
+写入失败时记录警告，继续停止任务和保存运行历史。若列表仍未更新，正常退出前再保存一次。
+服务关闭时保留待恢复列表。一次性操作不会加入列表，历史记录也不会作为恢复依据。
+
+取得服务实例锁后，`TaskManager.restore()` 为每个待恢复任务创建新 ID 和独立日志，
+复用正常的 Worker 启动流程，读取当前配置。服务就绪不等待 Telegram 连接。
+恢复时先核对 Telegram 用户 ID，再发现对话或执行动作。签到恢复时根据最近一次成功记录和
+当前 Cron 判断是否到期，手动启动和一次性签到沿用原有逻辑。
+单个任务恢复失败时记录失败原因，不影响其他任务。修正配置或登录后可在控制台点击「重新启动」。
 
 ## 7. Worker 生命周期改造
 
@@ -683,6 +691,7 @@ NiceGUI 移除后删除：
 - 终态任务按数量和时间清理。
 - worker 停止时 handler 和子任务清理。
 - FastAPI lifespan 关闭时批量清理。
+- 重启后恢复活跃持久任务，保留旧日志，排除一次性任务、已请求停止或已结束的任务。
 - 同账户多个任务共享 Client。
 
 ### 14.4 CLI 测试
@@ -728,7 +737,7 @@ NiceGUI 移除后删除：
 - API 可以执行单次签到和消息类操作。
 - 一次性任务能区分 `completed`、`stopped` 和 `failed`，并能查询结束时间与结果。
 - Server 关闭后无遗留 Telegram handler、timer task 或未关闭 Client。
-- Server 重启后不自动恢复任务，行为与第一阶段范围一致。
+- Server 重启后只恢复退出前仍在运行的持久任务，单个任务失败不影响其余任务。
 - 相同 Telegram session 不能被 Server 与独立 CLI 或两个 Server 进程同时使用。
 - 除健康检查外的 API 在 loopback 下也必须通过 Token 鉴权。
 - API 不允许任意 workdir、配置路径或日志路径访问。

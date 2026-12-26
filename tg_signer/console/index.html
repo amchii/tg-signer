@@ -159,7 +159,7 @@
               <a href="#/tasks/failed">失败</a>
               <a href="#/tasks/finished">已结束</a>
             </div>
-            <p class="toolbar-note">点击任务查看日志 · 保留最近 200 条已结束记录，服务重启后需手动启动</p>
+            <p class="toolbar-note">点击任务查看日志 · 保留最近 200 条已结束记录 · 服务重启时自动恢复运行中的持久任务</p>
           </div>
           <article class="panel table-panel">
             <div class="table-wrap">
@@ -437,7 +437,7 @@
             <div class="field">
               <label for="task-mode">运行方式</label>
               <select id="task-mode">
-                <option value="persistent">持久任务</option>
+                <option value="persistent">持久任务（重启后自动恢复）</option>
                 <option value="one_shot">一次性签到</option>
               </select>
             </div>

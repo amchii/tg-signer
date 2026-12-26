@@ -137,11 +137,11 @@ def _atomic_json_write(
             suffix=".tmp",
             delete=False,
         ) as file_obj:
+            temp_path = Path(file_obj.name)
             json.dump(payload, file_obj, ensure_ascii=False, indent=2)
             file_obj.write("\n")
             file_obj.flush()
             os.fsync(file_obj.fileno())
-            temp_path = Path(file_obj.name)
         os.replace(temp_path, path)
     finally:
         if temp_path is not None and temp_path.exists():
@@ -416,10 +416,11 @@ class RunLog(ConsoleLog):
 
 
 class TaskHistoryStore:
-    """只保存已结束的运行记录，和签到记录共用数据库，独立管理表。"""
+    """运行历史写入 SQLite，待恢复的启动参数单独原子更新。"""
 
     def __init__(self, workdir: Path):
         self.path = get_workdir(workdir, create=True) / SignRecordStore.DB_FILENAME
+        self.active_path = self.path.with_name("active_tasks.json")
         with closing(sqlite3.connect(self.path)) as db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS task_runs (
@@ -428,6 +429,14 @@ class TaskHistoryStore:
                     snapshot TEXT NOT NULL
                 )"""
             )
+
+    def active(self) -> list[dict[str, Any]]:
+        if not self.active_path.exists():
+            return []
+        return json.loads(self.active_path.read_text(encoding="utf-8"))
+
+    def save_active(self, tasks: list[dict[str, Any]]) -> None:
+        _atomic_json_write(self.active_path, tasks)
 
     def save(self, snapshot: dict[str, Any], limit: int) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:

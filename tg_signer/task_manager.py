@@ -9,7 +9,14 @@ from uuid import uuid4
 
 from .core import SignResult, WorkerError
 from .locks import LockUnavailableError
-from .services import MAX_RUN_LOG_TAIL, RunLog, SignLog, TaskHistoryStore, TaskLog
+from .services import (
+    MAX_RUN_LOG_TAIL,
+    RunLog,
+    SignLog,
+    TaskHistoryStore,
+    TaskLog,
+    validate_resource_name,
+)
 
 TaskKind = Literal["signer", "monitor", "automation"]
 TaskMode = Literal["one_shot", "persistent"]
@@ -61,10 +68,23 @@ class TaskSpec:
     on_progress: Callable[[str, str], None] | None = field(
         default=None, repr=False, compare=False
     )
+    on_login: Callable[[int], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    restored: bool = False
 
     @property
     def active_key(self) -> tuple[TaskKind, str, str]:
         return self.kind, self.account, self.task_name
+
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "task_name": self.task_name,
+            "account": self.account,
+            "num_of_dialogs": self.num_of_dialogs,
+            "folder": self.folder,
+        }
 
 
 @dataclass
@@ -74,6 +94,7 @@ class ManagedTask:
     status: TaskStatus
     stop_event: asyncio.Event
     started_at: datetime
+    user_id: int | None = None
     asyncio_task: asyncio.Task[Any] | None = None
     finished_at: datetime | None = None
     result: Any = None
@@ -91,12 +112,8 @@ class ManagedTask:
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
-            "kind": self.spec.kind,
+            **self.spec.parameters(),
             "mode": self.spec.mode,
-            "task_name": self.spec.task_name,
-            "account": self.spec.account,
-            "num_of_dialogs": self.spec.num_of_dialogs,
-            "folder": self.spec.folder,
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -150,6 +167,7 @@ class TaskManager:
         self._retention = retention
         self._max_terminal_tasks = max_terminal_tasks
         self._history = history
+        self._active_dirty = False
         self._history_writes: set[asyncio.Future[None]] = set()
         self._tasks: dict[str, ManagedTask] = {}
         if history is not None:
@@ -167,7 +185,60 @@ class TaskManager:
         else:
             task.log.record("INFO", STATUS_MESSAGES[task.status])
 
-    async def start(self, spec: TaskSpec) -> ManagedTask:
+    def _save_active(self, changed: ManagedTask | None = None) -> None:
+        if self._history is None:
+            return
+        tasks = [
+            {**task.spec.parameters(), "user_id": task.user_id}
+            for task in self._tasks.values()
+            if task.spec.mode == "persistent"
+            and task.user_id is not None
+            and task.status in {"starting", "running"}
+        ]
+        try:
+            self._history.save_active(tasks)
+            self._active_dirty = False
+        except OSError:
+            self._active_dirty = True
+            message = (
+                "无法更新自动恢复列表，重启后可能遗漏运行中的任务或恢复已停止的任务"
+            )
+            logger.exception(message)
+            if changed is not None:
+                changed.set_warning(message)
+                changed.log.record("WARNING", message)
+
+    def _bind_user(self, task: ManagedTask, user_id: int) -> None:
+        if task.user_id is not None:
+            if task.user_id != user_id:
+                raise WorkerError(
+                    "Telegram 用户与原任务不一致，已取消自动恢复，请核对账户"
+                )
+            return
+        task.user_id = user_id
+        if not self._shutting_down and not task.stop_event.is_set():
+            self._save_active(task)
+
+    async def restore(self) -> None:
+        if self._history is None:
+            return
+        for params in self._history.active():
+            try:
+                spec = TaskSpec(
+                    kind=params["kind"],
+                    mode="persistent",
+                    task_name=validate_resource_name(params["task_name"]),
+                    account=validate_resource_name(params["account"]),
+                    num_of_dialogs=params["num_of_dialogs"],
+                    folder=params["folder"],
+                )
+                await self.start(spec, restore_user_id=params["user_id"])
+            except Exception:
+                logger.exception("无法恢复持久任务")
+
+    async def start(
+        self, spec: TaskSpec, *, restore_user_id: int | None = None
+    ) -> ManagedTask:
         async with self._lock:
             if self._shutting_down:
                 raise RuntimeError("TaskManager 正在关闭")
@@ -185,7 +256,10 @@ class TaskManager:
                 status="starting",
                 stop_event=asyncio.Event(),
                 started_at=datetime.now(timezone.utc),
+                user_id=restore_user_id,
             )
+            if restore_user_id is not None:
+                managed.log.record("INFO", "服务重启，自动恢复持久任务")
             self._tasks[managed.id] = managed
             self._record_status(managed)
             self._active_keys[spec.active_key] = managed.id
@@ -204,6 +278,12 @@ class TaskManager:
             managed.status = "running"
             self._record_status(managed)
             spec = replace(managed.spec, on_progress=managed.log.record)
+            if spec.mode == "persistent":
+                spec = replace(
+                    spec,
+                    restored=managed.user_id is not None,
+                    on_login=lambda user_id: self._bind_user(managed, user_id),
+                )
             if spec.kind == "signer" and spec.folder is not None:
                 spec = replace(spec, on_folder_warning=managed.set_warning)
             managed.result = await self._runner(spec, managed.stop_event)
@@ -240,6 +320,12 @@ class TaskManager:
             self._record_status(managed)
             async with self._lock:
                 self._active_keys.pop(managed.spec.active_key, None)
+                if (
+                    managed.user_id is not None
+                    and not self._shutting_down
+                    and not managed.stop_event.is_set()
+                ):
+                    self._save_active(managed)
             if self._history is not None:
                 # 只保留签到统计，定时消息的请求参数和返回值可能包含消息正文。
                 snapshot = managed.to_dict()
@@ -268,11 +354,13 @@ class TaskManager:
             if not managed.active:
                 return managed
             if not managed.stop_event.is_set():
-                if self._shutting_down:
-                    managed.log.record("INFO", "服务正在关闭")
                 managed.status = "stopping"
                 self._record_status(managed)
                 managed.stop_event.set()
+                if self._shutting_down:
+                    managed.log.record("INFO", "服务正在关闭")
+                elif managed.user_id is not None:
+                    self._save_active(managed)
             asyncio_task = managed.asyncio_task
 
         if asyncio_task is None:
@@ -328,6 +416,8 @@ class TaskManager:
 
     async def shutdown(self) -> None:
         async with self._lock:
+            if self._active_dirty:
+                self._save_active()
             self._shutting_down = True
             task_ids = [task.id for task in self._tasks.values() if task.active]
         await asyncio.gather(
@@ -370,11 +460,14 @@ class WorkerRuntime:
     in_memory: bool = False
     sign_log: SignLog | None = None
     sessions: dict[str, str] = field(default_factory=dict, repr=False)
+    fixed_account: str | None = None
 
     def session_for(self, account: str) -> str | None:
         return self.session_string or self.sessions.get(account)
 
     async def run(self, spec: TaskSpec, stop_event: asyncio.Event) -> Any:
+        if self.fixed_account is not None and spec.account != self.fixed_account:
+            raise WorkerError("服务已绑定其他账户，无法使用该任务的账户")
         common = {
             "task_name": spec.task_name,
             "account": spec.account,
@@ -386,6 +479,7 @@ class WorkerRuntime:
             "loop": asyncio.get_running_loop(),
             "interactive": False,
             "on_progress": spec.on_progress,
+            "on_login": spec.on_login,
         }
         if spec.kind == "signer":
             from tg_signer.core import UserSigner
@@ -410,6 +504,7 @@ class WorkerRuntime:
                     spec.num_of_dialogs,
                     only_once=spec.mode == "one_shot",
                     force_rerun=spec.mode == "one_shot",
+                    resume=spec.restored,
                     stop_event=stop_event,
                     folder=spec.folder,
                 )

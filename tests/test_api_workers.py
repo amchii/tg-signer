@@ -2,9 +2,10 @@
 
 import asyncio
 import json
+import threading
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -23,6 +24,8 @@ from tg_signer.config import (
     SignConfigV3,
 )
 from tg_signer.locks import SESSION_LEASES
+from tg_signer.services import TaskHistoryStore
+from tg_signer.task_manager import TaskSpec
 
 CHAT = -1000000000005
 
@@ -228,6 +231,136 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
     assert not core._CLIENT_REFS[app.key]
     assert not SESSION_LEASES._states
     assert len(telegram_server.started) == len(telegram_server.stopped)
+
+
+def test_recovered_signer_obeys_schedule_and_fixed_account(
+    settings, telegram_server, monkeypatch
+):
+    now = core.get_now().replace(hour=12)
+    monkeypatch.setattr(core, "get_now", lambda: now)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+        assert run_once(client)["status"] == "completed"
+    core.forget_client(next(iter(core._CLIENT_INSTANCES)))
+    history = TaskHistoryStore(settings.workdir)
+    history.save_active(
+        [
+            {
+                **TaskSpec("signer", "persistent", "daily", account).parameters(),
+                "user_id": telegram_server.me.id,
+            }
+            for account in ("other", settings.account)
+        ]
+    )
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        for _ in range(200):
+            if "下次运行时间" in client.get("/api/v1/logs/signer.log").text:
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("恢复后未继续调度")
+        tasks = {
+            task["account"]: task
+            for task in client.get("/api/v1/tasks").json()
+            if task["mode"] == "persistent"
+        }
+        assert tasks["other"]["status"] == "failed"
+        assert "绑定其他账户" in tasks["other"]["error"]
+        assert tasks[settings.account]["status"] == "running"
+        assert (
+            sum(
+                isinstance(query, raw.functions.messages.SendMessage)
+                for query in telegram_server.queries
+            )
+            == 1
+        )
+    assert [item["account"] for item in history.active()] == [settings.account]
+    assert telegram_server.session_string not in history.active_path.read_text()
+
+
+@pytest.mark.parametrize("restart_hour", [1, 8])
+def test_recovered_signer_runs_only_when_due_after_midnight(
+    settings, telegram_server, monkeypatch, restart_hour
+):
+    first = now = datetime.fromisoformat("2026-04-01T06:00:00+08:00")
+    monkeypatch.setattr(core, "get_now", lambda: now)
+    sent = []
+    waiting = threading.Event()
+
+    def send(query):
+        sent.append(now)
+        return telegram_server.updates(telegram_server.message(text=query.message))
+
+    async def advance_to_schedule(stop_event, seconds):
+        nonlocal now
+        if now.hour < 6:
+            now += timedelta(seconds=seconds)
+            return False
+        waiting.set()
+        await stop_event.wait()
+        return True
+
+    telegram_server.responses[raw.functions.messages.SendMessage] = send
+    monkeypatch.setattr(
+        core.UserSigner, "sleep_or_stop", staticmethod(advance_to_schedule)
+    )
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+        client.post("/api/v1/tasks", json={"kind": "signer", "task_name": "daily"})
+        assert waiting.wait(timeout=5)
+        assert sent == [first]
+
+    core.forget_client(next(iter(core._CLIENT_INSTANCES)))
+    waiting.clear()
+    now = first.replace(day=2, hour=restart_hour)
+    with TestClient(create_app(settings), headers=AUTH):
+        assert waiting.wait(timeout=5)
+        assert sent == [first, first.replace(day=2, hour=max(6, restart_hour))]
+
+
+def test_recovery_rejects_different_telegram_user_with_same_account(
+    settings, telegram_server
+):
+    history = TaskHistoryStore(settings.workdir)
+    spec = TaskSpec("signer", "persistent", "daily", settings.account)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+    history.save_active([{**spec.parameters(), "user_id": telegram_server.me.id + 1}])
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        for _ in range(100):
+            (task,) = client.get("/api/v1/tasks").json()
+            if task["status"] == "failed":
+                break
+            time.sleep(0.02)
+        assert task["status"] == "failed"
+        assert "Telegram 用户与原任务不一致" in task["error"]
+        assert not any(
+            isinstance(
+                q,
+                (raw.functions.messages.GetDialogs, raw.functions.messages.SendMessage),
+            )
+            for q in telegram_server.queries
+        )
+    assert history.active() == []
+
+
+def test_recovery_without_memory_session_requires_login(settings, telegram_server):
+    settings = replace(settings, session_string=None, in_memory=True)
+    history = TaskHistoryStore(settings.workdir)
+    history.save_active(
+        [
+            {
+                **TaskSpec("monitor", "persistent", "watch", "alice").parameters(),
+                "user_id": 123,
+            }
+        ]
+    )
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        (task,) = client.get("/api/v1/tasks").json()
+        assert task["status"] == "failed"
+        assert "重新登录" in task["error"]
+        assert not telegram_server.started
+    assert history.active() == []
 
 
 def test_task_error_hides_internal_details(settings, monkeypatch):

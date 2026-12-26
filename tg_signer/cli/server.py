@@ -167,7 +167,9 @@ def tasks(obj, as_json: bool):
         _print_task(task)
 
 
-@tg_server.command(name="start", help="启动持续任务")
+@tg_server.command(
+    name="start", help="启动持久任务，服务重启后自动恢复，直到手动停止或任务结束"
+)
 @click.argument("kind", type=click.Choice(["signer", "monitor", "automation"]))
 @click.argument("task_name")
 @click.option("--account", default=None)

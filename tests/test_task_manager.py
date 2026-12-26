@@ -235,6 +235,105 @@ async def test_shutdown_stops_all_active_tasks():
 
 
 @pytest.mark.asyncio
+async def test_active_snapshot_excludes_one_shots_and_stopping_tasks(tmp_path):
+    release = asyncio.Event()
+
+    async def runner(spec, stop_event):
+        if spec.on_login:
+            spec.on_login(123)
+        await stop_event.wait()
+        await release.wait()
+
+    history = TaskHistoryStore(tmp_path)
+    manager = TaskManager(runner, history=history)
+    keep = await manager.start(TaskSpec("automation", "persistent", "rules", "alice"))
+    stop = await manager.start(TaskSpec("monitor", "persistent", "watch", "bob"))
+    await manager.start(
+        TaskSpec("signer", "one_shot", "daily", "alice", options={"text": "private"})
+    )
+    stopping = asyncio.create_task(manager.stop(stop.id))
+    await stop.stop_event.wait()
+    # 此时还没有终态记录。进程被强制终止时只能依赖已写入的启动参数。
+    assert history.recent(10) == []
+    assert history.active() == [{**keep.spec.parameters(), "user_id": 123}]
+    release.set()
+    await stopping
+    await manager.shutdown()
+    assert history.active() == [{**keep.spec.parameters(), "user_id": 123}]
+
+
+@pytest.mark.asyncio
+async def test_restore_isolates_failure_and_keeps_only_running_tasks(tmp_path):
+    history = TaskHistoryStore(tmp_path)
+    specs = [
+        TaskSpec("signer", "persistent", "daily", "alice", folder="7"),
+        TaskSpec("monitor", "persistent", "watch", "bob"),
+        TaskSpec("automation", "persistent", "rules", "alice"),
+    ]
+    history.save_active([{**spec.parameters(), "user_id": 123} for spec in specs])
+
+    async def runner(spec, stop_event):
+        if spec.kind == "signer":
+            raise ValueError("bad config")
+        if spec.kind == "monitor":
+            await stop_event.wait()
+
+    manager = TaskManager(runner, history=history)
+    await manager.restore()
+    tasks = {task.spec.kind: task for task in await manager.list()}
+    await tasks["signer"].asyncio_task
+    await tasks["automation"].asyncio_task
+    assert tasks["signer"].status == "failed"
+    assert tasks["automation"].status == "completed"
+    assert tasks["monitor"].status == "running"
+    await manager.shutdown()
+    assert history.active() == [{**specs[1].parameters(), "user_id": 123}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [True, False], ids=["manual-stop", "worker-error"])
+async def test_snapshot_write_error_does_not_block_stop_or_history(
+    tmp_path, monkeypatch, stop
+):
+    ready = asyncio.Event()
+    fail = asyncio.Event()
+
+    async def runner(spec, stop_event):
+        spec.on_login(123)
+        ready.set()
+        if stop:
+            await stop_event.wait()
+        else:
+            await fail.wait()
+            raise ValueError("worker error")
+
+    def unavailable(_fd):
+        raise OSError("snapshot unavailable")
+
+    history = TaskHistoryStore(tmp_path)
+    manager = TaskManager(runner, history=history)
+    task = await manager.start(TaskSpec("monitor", "persistent", "watch", "alice"))
+    await ready.wait()
+    assert history.active()
+    with monkeypatch.context() as patch:
+        patch.setattr("tg_signer.services.os.fsync", unavailable)
+        if stop:
+            await manager.stop(task.id)
+            assert task.stop_event.is_set()
+        else:
+            fail.set()
+            await task.asyncio_task
+    assert task.status == ("stopped" if stop else "failed")
+    assert "无法更新自动恢复列表" in task.warning
+    assert not list(tmp_path.glob("*.tmp"))
+    (saved,) = history.recent(1)
+    assert saved["status"] == task.status
+    assert any(task.warning in line for line in saved["lines"])
+    await manager.shutdown()
+    assert history.active() == []
+
+
+@pytest.mark.asyncio
 async def test_terminal_task_retention_is_bounded(tmp_path):
     async def runner(spec, _stop_event):
         return spec.task_name

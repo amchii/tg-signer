@@ -581,9 +581,11 @@ class BaseUserWorker(Generic[ConfigT]):
         interactive: bool = True,
         fresh_session: bool = False,
         on_progress: Callable[[str, str], None] | None = None,
+        on_login: Callable[[int], None] | None = None,
     ):
         self.interactive = interactive
         self.on_progress = on_progress
+        self.on_login = on_login
         self.task_name = task_name or "my_task"
         self._session_dir = pathlib.Path(session_dir)
         self._account = account
@@ -962,6 +964,8 @@ class BaseUserWorker(Generic[ConfigT]):
                         me = await self._call_telegram_api(
                             "users.GetFullUser", app.get_me
                         )
+                    if self.on_login is not None:
+                        self.on_login(me.id)
                     try:
                         await self._discover_chats(
                             me, num_of_dialogs, print_chat, folder
@@ -976,6 +980,8 @@ class BaseUserWorker(Generic[ConfigT]):
                     if first_login:
                         _LOGIN_USERS[key] = me
             else:
+                if self.on_login is not None:
+                    self.on_login(me.id)
                 self.log_progress("检测到同账号已完成登录初始化，复用已有会话信息")
             self.set_me(me)
 
@@ -1572,6 +1578,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         force_rerun: bool = False,
         stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
+        resume: bool = False,
     ):
         with self.session_lease():
             if self.app.in_memory or self.app.session_string:
@@ -1581,6 +1588,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     force_rerun=force_rerun,
                     stop_event=stop_event,
                     folder=folder,
+                    resume=resume,
                 )
             return await self.normal_run(
                 num_of_dialogs,
@@ -1588,6 +1596,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 force_rerun=force_rerun,
                 stop_event=stop_event,
                 folder=folder,
+                resume=resume,
             )
 
     async def in_memory_run(
@@ -1597,6 +1606,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         force_rerun: bool = False,
         stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
+        resume: bool = False,
     ):
         async with self.client_session():
             return await self.normal_run(
@@ -1605,6 +1615,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 force_rerun=force_rerun,
                 stop_event=stop_event,
                 folder=folder,
+                resume=resume,
             )
 
     async def normal_run(
@@ -1614,6 +1625,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         force_rerun: bool = False,
         stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
+        resume: bool = False,
     ):
         if self.user is None or folder is not None:
             await self.login(
@@ -1694,9 +1706,15 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     ):
                         now = get_now()
                         self.log_progress(f"当前时间: {now}")
-                        now_date_str = str(now.date())
+                        # 跨日恢复时，按最近一次成功记录判断是否已经到达下个 Cron 时间。
+                        last_date = (
+                            max(sign_record)
+                            if resume and sign_record
+                            else str(now.date())
+                        )
                         self.context = self.ensure_ctx()
-                        result = await sign_once() if need_sign(now_date_str) else None
+                        result = await sign_once() if need_sign(last_date) else None
+                        resume = False
 
             except OSError as e:
                 logger.exception(e)

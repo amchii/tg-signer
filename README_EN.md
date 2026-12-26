@@ -209,8 +209,8 @@ The task dialog lists accounts from `.session` files or, with `--in-memory`,
 accounts signed in to the current server process. The default account is preselected when available.
 Discovery does not verify authorization. An explicit session string binds the
 server to one account and the API rejects attempts to select another.
-Starting the server, opening the dialog and switching accounts work offline.
-The console shows cached profile names, folders and the last update time.
+Server startup does not wait for Telegram connections. Opening the dialog and
+switching accounts use cached profile names, folders and the last update time.
 Click Refresh to query Telegram. Refresh keeps the current folder ID when
 available and preserves the cache on failure. Switching accounts clears the
 selection. If a refresh shows the chosen folder is gone or now uses dynamic
@@ -226,13 +226,25 @@ configuration. Active logs refresh every four seconds by default. When a run
 ends, the server saves its record and log in `data.sqlite3` in the working
 directory. It retains the most recent 200 finished runs.
 
-Press Ctrl+C once and wait for shutdown. On startup with the same working
-directory, previously running tasks appear as stopped. The server does not
-start them automatically. Click Restart next to a persistent task and confirm
-the account, configuration and chat source. This starts a new run with the
-current configuration and keeps the previous record. A forced termination
-can lose unfinished runs. History excludes message bodies, session credentials
-and tracebacks.
+**The server automatically restarts active persistent tasks.** With the same working
+directory, each check-in, monitor, or automation task starts a new run using the
+original account, configuration name, dialog count, and folder. It reads the current
+configuration. Check-ins use the last successful run and the Cron schedule to
+determine when to run. For example, if yesterday's 06:00 check-in succeeded,
+restarting at 01:00 today waits until 06:00. Restarting at 08:00 catches up once
+if today's check-in is still due. Automation `startup` triggers run again.
+To prevent a task from restarting, click Stop
+in the console or run `tg-signer server stop <task_id>` before shutdown. One-shot
+tasks and finished runs never restart automatically.
+
+After a task signs in, the server saves its launch parameters and Telegram user ID
+in `active_tasks.json` in the working directory without session credentials. If the
+same local account name now refers to a different Telegram user, recovery stops
+for that task. Press Ctrl+C once and wait for shutdown to preserve
+the run logs. After a crash, tasks can still restart, but unsaved logs may be lost.
+If one task fails to restart, the others can still run. Review its log, fix the
+problem, and click Restart. For example, with `--in-memory` and no session string,
+sign in again first. History excludes message bodies, session credentials and tracebacks.
 
 Open the check-in log from the overview or the runtime logs tab. `signer.log`
 shows managed check-in progress, including the account, task, chat, action type,
@@ -645,6 +657,7 @@ run `tree .signer`, you will see:
 .signer
 ├── .openai_config.json  # Optional LLM configuration
 ├── data.sqlite3  # SQLite check-in records and server task history
+├── active_tasks.json  # Persistent tasks to restart with the server
 ├── monitors  # Monitor tasks
 │   ├── my_monitor  # Monitor task name
 │       └── config.json  # Monitor configuration
