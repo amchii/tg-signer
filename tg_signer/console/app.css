@@ -262,6 +262,16 @@ a:focus-visible {
   align-items: center;
 }
 
+.topbar-actions .text-button {
+  padding: 12px 4px;
+  white-space: nowrap;
+}
+
+.topbar-actions .text-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .last-updated {
   margin-right: 5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
