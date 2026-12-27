@@ -26,7 +26,7 @@ function fieldProblem(control) {
   return "请" + (validity.valueMissing ? "填写" : "检查") + "「" + label + "」。";
 }
 
-function pathFor(kind, name) {
+export function pathFor(kind, name) {
   if (!Object.hasOwn(templates, kind) || !name || name === "." || name === ".." || /[\\/]/.test(name)) {
     throw new Error("请检查配置类型和名称");
   }

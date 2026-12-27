@@ -12,7 +12,7 @@ export function examples(items, onPick) {
     el("div", { className: "control-row" },
       el("strong", {}, "从示例开始"), el("small", { className: "hint" }, "点选填入表单，所有内容都能改")),
     el("div", { className: "example-grid" }, items.map(({ name, description, value }) =>
-      el("button", { type: "button", onClick: () => onPick(name, value) },
+      el("button", { type: "button", "aria-label": "使用示例「" + name + "」" + description, onClick: () => onPick(name, value) },
         el("strong", {}, name), el("small", {}, description)))));
 }
 

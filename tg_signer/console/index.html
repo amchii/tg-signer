@@ -643,8 +643,8 @@
             <div class="field">
               <label for="task-mode">运行方式</label>
               <select id="task-mode">
-                <option value="persistent">持久任务（重启后自动恢复）</option>
-                <option value="one_shot">一次性签到</option>
+                <option value="persistent">持续运行（重启后恢复）</option>
+                <option value="one_shot">只执行一次签到</option>
               </select>
             </div>
             <div class="field">
@@ -657,48 +657,53 @@
             </div>
           </div>
           <div class="field">
-            <label for="task-name">配置名称</label>
-            <input id="task-name" list="task-name-options" required autocomplete="off" placeholder="输入或选择配置名称" aria-describedby="task-name-help">
-            <datalist id="task-name-options"></datalist>
-            <small id="task-name-help">从已有配置中选择或输入名称。</small>
+            <label for="task-name">已保存的配置</label>
+            <select id="task-name" required aria-describedby="task-name-help"></select>
+            <small id="task-name-help"></small>
+          </div>
+          <div class="field" id="task-single">
+            <label for="task-account">执行账户</label>
+            <select id="task-account" required aria-describedby="account-help"></select>
+            <small id="account-help" role="status"></small>
+            <button type="button" id="task-login" class="button button-secondary" hidden>登录 Telegram 账户</button>
           </div>
           <label class="checkbox" id="task-multi-toggle" hidden><input type="checkbox" id="task-multi">多账户批量运行</label>
           <div class="rule-stack" id="task-multi-panel" hidden>
             <div class="control-row"><strong>选择账户</strong><button class="text-button" id="task-all-accounts" type="button">全选</button></div>
             <div class="control-row" id="task-accounts"></div>
-            <div class="field">
-              <label for="task-common-folder">各账户同名 Folder（可选）</label>
-              <input id="task-common-folder" placeholder="留空则扫描最近对话">
-              <small>同一配置按账户分别运行，自动化规则状态按 Telegram 用户保存。</small>
-            </div>
+            <small class="hint">每个账户各运行一份相同配置，自动化状态按 Telegram 用户保存。</small>
           </div>
-          <div class="field-row">
-            <div class="field" id="task-single">
-              <label for="task-account">账户</label>
-              <select id="task-account" required aria-describedby="account-help"></select>
-              <small id="account-help" role="status"></small>
+          <details class="extra-fields" id="task-more">
+            <summary>查找对话的范围（可选）</summary>
+            <div class="rule-stack">
+              <div class="field" id="task-single-folder">
+                <label for="task-folder">Telegram 文件夹（Folder）</label>
+                <div class="folder-controls">
+                  <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>
+                  <button class="button button-secondary" type="button" id="reload-folders">刷新</button>
+                </div>
+                <small id="folder-help" role="status"></small>
+                <small id="folder-warning" role="alert" hidden>原文件夹不可用，请重新选择，或选择扫描最近对话。</small>
+                <small id="folder-error" role="alert"></small>
+              </div>
+              <div class="field" id="task-multi-folder" hidden>
+                <label for="task-common-folder">各账户同名文件夹（可选）</label>
+                <input id="task-common-folder" placeholder="留空则扫描最近对话">
+              </div>
+              <div class="field">
+                <label for="task-dialog-count">扫描最近对话数</label>
+                <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
+                <small id="folder-purpose">通常保持默认即可。选文件夹后只查找其中手动添加或置顶的对话，忽略扫描数量。实际发送目标由配置决定。</small>
+              </div>
             </div>
-            <div class="field">
-              <label for="task-dialog-count">扫描对话数</label>
-              <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
-            </div>
-          </div>
-          <div class="field" id="task-single-folder">
-            <label for="task-folder">Folder（可选）</label>
-            <div class="folder-controls">
-              <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>
-              <button class="button button-secondary" type="button" id="reload-folders">刷新</button>
-            </div>
-            <small id="folder-purpose">目标对话不在最近列表时，可选择它所在的 Telegram 文件夹。选中后仅加载其中手动添加或置顶的对话，忽略“扫描对话数”。任务目标仍由配置决定。</small>
-            <small id="folder-help" role="status"></small>
-            <small id="folder-warning" role="alert" hidden>原 Folder 已删除或不可用，请重新选择 Folder，或明确选择扫描最近对话。</small>
-            <small id="folder-error" role="alert"></small>
-          </div>
+          </details>
+          <div class="config-review panel" id="task-review" hidden></div>
+          <p id="task-effect" class="hint"></p>
           <p class="form-error" id="task-form-error" role="alert"></p>
         </div>
         <div class="dialog-footer">
           <button class="button button-secondary" id="cancel-task-dialog" type="button">取消</button>
-          <button class="button button-primary" id="submit-task" value="default">启动任务</button>
+          <button class="button button-primary" id="submit-task" value="default" aria-describedby="task-effect">启动任务</button>
         </div>
       </form>
     </dialog>

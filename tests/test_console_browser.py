@@ -131,7 +131,11 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     page.click("#save-config")
     expect(page.locator("#config-status")).to_contain_text("已保存")
     page.click("#run-config")
+    expect(page.locator("#task-review")).to_contain_text("话题 7")
+    expect(page.locator("#task-review")).to_contain_text("checkin")
+    expect(page.locator("#task-effect")).to_contain_text("实际发送")
     page.click("#submit-task")
+    expect(page.locator("#config-status button")).to_contain_text("查看本次日志")
     page.click('.nav-item[href="#/tasks"]')
     expect(page.locator("#task-table-body")).to_contain_text("签到成功 1/1")
     page.click("#task-table-body .task-identity")
@@ -150,6 +154,55 @@ def test_create_check_in_and_read_logs(console, telegram_server):
         len(sent) == 1
         and sent[0].message == "checkin"
         and sent[0].reply_to.reply_to_msg_id == 7
+    )
+
+
+@pytest.mark.parametrize("console", [()], indirect=True)
+def test_start_dialog_guides_to_config_and_login(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/tasks"]')
+    page.click("#quick-start")
+    expect(page.locator("#submit-task")).to_be_disabled()
+    page.click("#task-name-help a")
+    page.get_by_role("button", name="使用示例「每日签到」").click()
+    page.locator(".chat-id").fill("@example")
+    expect(page.locator("#run-config")).to_be_hidden()
+    page.click("#save-config")
+    page.click("#start-config")
+    expect(page.locator("#submit-task")).to_be_disabled()
+    page.click("#task-login")
+    page.select_option("#login-method", "session_string")
+    page.fill("#login-value", telegram_server.session_string)
+    page.click("#submit-login")
+    expect(page.locator("#submit-task")).to_be_enabled()
+    expect(page.locator("#task-account")).to_have_value("alice")
+    expect(page.locator("#task-name")).to_have_value("每日签到")
+    expect(page.locator("#task-effect")).to_contain_text("没有成功记录")
+    expect(page.locator("#task-dialog-count")).to_be_hidden()
+    page.select_option("#task-mode", "one_shot")
+    expect(page.locator("#task-effect")).to_contain_text("立即执行")
+    expect(page.locator("#task-review")).not_to_contain_text("06:00")
+    page.click("#cancel-task-dialog")
+    page.click("#new-config")
+    page.get_by_role("button", name="使用示例「每日签到」").click()
+    expect(page.locator("#config-name")).to_have_value("每日签到 2")
+    page.locator(".chat-id").fill("@second")
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    page.click('.nav-item[href="#/overview"]')
+    page.click("#quick-start")
+    expect(page.locator("#task-name")).to_have_value("")
+    expect(page.locator("#submit-task")).to_be_disabled()
+    page.select_option("#task-name", "每日签到 2")
+    expect(page.locator("#task-review")).to_contain_text("@second")
+    page.select_option("#task-name", "每日签到")
+    expect(page.locator("#task-review")).to_contain_text("@example")
+    page.select_option("#task-kind", "monitor")
+    expect(page.locator("#task-review")).to_be_hidden()
+    expect(page.locator("#submit-task")).to_be_disabled()
+    assert not any(
+        isinstance(q, raw.functions.messages.SendMessage)
+        for q in telegram_server.queries
     )
 
 

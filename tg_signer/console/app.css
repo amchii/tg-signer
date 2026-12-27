@@ -1768,6 +1768,13 @@ tbody tr:last-child td {
 }
 .config-review p { margin: 8px 0 0; }
 .config-review .review-warning { color: #88510b; }
+#task-review { max-height: min(13em, 30vh); padding: 12px 15px; overflow: auto; }
+#task-review p { margin-top: 4px; }
+#task-form .dialog-body { gap: 14px; }
+#task-form :is(small, p):empty { display: none; }
+#task-form .form-error { margin: 0; font-size: 13px; white-space: pre-line; }
+#task-effect { font-size: 13px; margin: 0; color: var(--ink); }
+#config-status .text-button { white-space: nowrap; }
 .config-layout { align-items: start; }
 .editor-panel { grid-template-rows: auto 1fr auto; }
 .editor-wrap { height: clamp(450px, 55vh, 820px); grid-template-rows: minmax(0, 1fr); }

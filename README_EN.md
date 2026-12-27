@@ -210,13 +210,20 @@ cached group fail to load after a restart, refresh the chat list containing that
 Fill in the check-in action after
 adding the chat. The account and folder used for discovery can be changed at launch.
 
+Choose a saved configuration and account in the task dialog, then review the
+preview before confirming. A single configuration of the selected type is
+preselected. If you need to create a configuration or sign in, follow the prompts
+in the dialog. After submitting from Configs, open that run's log directly or view
+multiple accounts' results in Tasks.
+
 The task dialog lists accounts from `.session` files or, with `--in-memory`,
 accounts signed in to the current server process. The default account is preselected when available.
 Discovery does not verify authorization. An explicit session string binds the
 server to one account and the API rejects attempts to select another.
 Server startup does not wait for Telegram connections. Opening the dialog and
 switching accounts use cached profile names, folders and the last update time.
-Click Refresh to query Telegram. Refresh keeps the current folder ID when
+Expand the optional chat discovery settings to change the scan limit or select
+a folder. Click Refresh to query Telegram. Refresh keeps the current folder ID when
 available and preserves the cache on failure. Switching accounts clears the
 selection. If a refresh shows the chosen folder is gone or now uses dynamic
 rules, select another folder or explicitly choose recent chats.
