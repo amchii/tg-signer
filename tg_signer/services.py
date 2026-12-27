@@ -458,6 +458,34 @@ def load_user_infos(workdir: Path | str) -> list[UserInfo]:
     return users
 
 
+def clear_user_cache(workdir: Path, user_id: str) -> None:
+    users = workdir / "users"
+    directory = users / validate_resource_name(user_id)
+    if directory.is_symlink() or not (directory / "me.json").is_file():
+        raise FileNotFoundError(user_id)
+    for name in ("latest_chats.json", "folders.json", "me.json"):
+        (directory / name).unlink(missing_ok=True)
+    for binding in (users / ".accounts").glob("*.json"):
+        try:
+            profile = json.loads(binding.read_text(encoding="utf-8"))["profile"]
+            if str(profile["user_id"]) == user_id:
+                binding.unlink()
+        except (ValueError, KeyError, TypeError):
+            continue
+
+
+def migrate_sign_records(workdir: Path, legacy_user_id: str | None) -> dict:
+    result = SignRecordStore(workdir).migrate_all_json_records(
+        legacy_user_id=legacy_user_id,
+        preserve_existing=True,
+    )
+    return {
+        "files": result.migrated_files,
+        "records": result.migrated_records,
+        "skipped": [str(path.relative_to(workdir)) for path in result.skipped_files],
+    }
+
+
 def _legacy_record_target(path: Path, signs_root: Path) -> tuple[str, Optional[str]]:
     relative_parts = path.relative_to(signs_root).parts
     task = relative_parts[0]
@@ -574,6 +602,12 @@ class TaskHistoryStore:
                     SELECT id FROM task_runs ORDER BY finished_at DESC, rowid DESC LIMIT -1 OFFSET ?
                 )""",
                 (limit,),
+            )
+
+    def delete(self, ids: list[str]) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany(
+                "DELETE FROM task_runs WHERE id = ?", ((key,) for key in ids)
             )
 
     def recent(self, limit: int) -> list[dict[str, Any]]:

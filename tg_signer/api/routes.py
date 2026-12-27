@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import date
 from typing import Any, Literal
 
 from croniter import CroniterBadCronError
@@ -20,6 +21,7 @@ from tg_signer.services import (
     ChatSnapshot,
     ConfigKind,
     FolderSnapshot,
+    clear_user_cache,
     delete_config,
     list_accounts,
     list_task_names,
@@ -27,12 +29,14 @@ from tg_signer.services import (
     load_recent_chats,
     load_sign_records,
     load_user_infos,
+    migrate_sign_records,
     preview_schedule,
     rename_config,
     save_config,
     validate_config,
     validate_resource_name,
 )
+from tg_signer.sign_record_store import SignRecordStore
 from tg_signer.task_manager import (
     ManagedTask,
     TaskConflictError,
@@ -41,6 +45,7 @@ from tg_signer.task_manager import (
     TaskSpec,
     TaskStopTimeoutError,
 )
+from tg_signer.utils import get_now
 
 from .schemas import (
     AccountListResponse,
@@ -471,6 +476,39 @@ async def user_chats(user_id: str, request: Request):
         if user.user_id == safe_user_id:
             return user.latest_chats
     raise ApiError(404, "user_not_found", f"用户不存在: {safe_user_id}")
+
+
+@api_router.delete("/users/{user_id}/cache", status_code=204)
+async def remove_user_cache(user_id: str, request: Request):
+    try:
+        clear_user_cache(_settings(request).workdir, user_id)
+    except (OSError, ValueError) as exc:
+        raise _service_error(exc) from exc
+
+
+@api_router.get("/sign-records/stats")
+async def sign_stats(request: Request):
+    store = SignRecordStore(_settings(request).workdir)
+    return {"today": get_now().date(), "days": store.daily_stats()}
+
+
+@api_router.post("/sign-records/migrate")
+async def migrate_sign_history(
+    request: Request, legacy_user_id: int | None = Query(None, gt=0)
+):
+    return migrate_sign_records(
+        _settings(request).workdir, str(legacy_user_id) if legacy_user_id else None
+    )
+
+
+@api_router.delete("/sign-records")
+async def clear_old_records(request: Request, before: date):
+    return SignRecordStore(_settings(request).workdir).clear_before(before.isoformat())
+
+
+@api_router.delete("/task-history")
+async def clear_task_history(request: Request):
+    return {"removed": await _manager(request).clear_history()}
 
 
 @api_router.get("/sign-records", response_model=list[SignRecordResponse])

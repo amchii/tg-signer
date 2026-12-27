@@ -1706,6 +1706,13 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.log_progress(
                 f"本轮签到成功 {result.succeeded}/{result.total}，失败 {len(result.failed_chats)}"
             )
+            self.sign_record_store.record_stats(
+                self.task_name,
+                str(self.user.id),
+                str(now.date()),
+                result.total,
+                result.succeeded,
+            )
             if self.on_sign_result:
                 self.on_sign_result(result)
             return result

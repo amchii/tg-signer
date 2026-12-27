@@ -138,3 +138,49 @@ def test_sign_record_store_skips_ambiguous_legacy_json(tmp_path):
     assert summary.migrated_files == 0
     assert summary.migrated_records == 0
     assert summary.skipped_files == [record_file]
+
+
+def test_upgrades_v1_and_accumulates_stats_separately(tmp_path):
+    store = SignRecordStore(tmp_path)
+    with sqlite3.connect(store.db_path) as connection:
+        store._migrate_to_v1(connection)
+        connection.execute("PRAGMA user_version=1")
+        connection.execute(
+            "INSERT INTO sign_records (task_name,user_id,sign_date,signed_at) VALUES ('old','42','2026-01-01','old')"
+        )
+    assert store.daily_stats() == []
+    store.record_stats("old", "42", "2026-01-02", 2, 0)
+    store.record_stats("old", "42", "2026-01-02", 2, 1)
+    assert store.daily_stats() == [
+        {
+            "task": "old",
+            "user_id": "42",
+            "date": "2026-01-02",
+            "attempted": 4,
+            "succeeded": 1,
+        }
+    ]
+    assert store.load_records("old", "42") == {"2026-01-01": "old"}
+    store.upsert_record("old", "42", "2026-01-02", "second")
+    store.upsert_record("old", "43", "2026-01-01", "other")
+    assert store.clear_before("2026-02-01") == {"records": 1, "stats": 1}
+    assert store.load_records("old", "42") == {"2026-01-02": "second"}
+    assert store.load_records("old", "43") == {"2026-01-01": "other"}
+    assert store.clear_before("2026-02-01") == {"records": 0, "stats": 0}
+
+
+def test_console_migration_ignores_bindings_and_preserves_sqlite(tmp_path):
+    store = SignRecordStore(tmp_path)
+    store.upsert_record("daily", "42", "2026-01-02", "newer")
+    (tmp_path / "users" / ".accounts").mkdir(parents=True)
+    (tmp_path / "users" / "42").mkdir()
+    old = tmp_path / "signs" / "daily" / "sign_record.json"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"2026-01-01": "first", "2026-01-02": "second"}))
+    assert store.migrate_all_json_records(preserve_existing=True).migrated_records == 1
+    assert store.migrate_all_json_records(preserve_existing=True).migrated_records == 0
+    assert old.exists()
+    assert store.load_records("daily", "42") == {
+        "2026-01-01": "first",
+        "2026-01-02": "newer",
+    }

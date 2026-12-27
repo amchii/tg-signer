@@ -512,6 +512,16 @@ class TaskManager:
                 reverse=True,
             )
 
+    async def clear_history(self) -> int:
+        async with self._lock:
+            ids = [t.id for t in self._tasks.values() if not t.active]
+            if self._history is not None:
+                await asyncio.gather(*self._history_writes, return_exceptions=True)
+                await asyncio.to_thread(self._history.delete, ids)
+            for key in ids:
+                self._tasks.pop(key, None)
+            return len(ids)
+
     async def has_active_config(
         self, kind: TaskKind, task_name: str, *, include_paused: bool = True
     ) -> bool:

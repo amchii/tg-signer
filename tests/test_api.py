@@ -542,3 +542,53 @@ def test_lifespan_initialization_failure_releases_server_lock(
 
     lock = server_instance_lock(api_settings.workdir).acquire()
     lock.release()
+
+
+def test_console_maintenance(api_settings, monkeypatch):
+    async def run(_self, spec, stop_event):
+        if spec.mode == "persistent":
+            await stop_event.wait()
+
+    monkeypatch.setattr(WorkerRuntime, "run", run)
+    workdir = api_settings.workdir
+    user_dir = workdir / "users" / "123"
+    user_dir.mkdir(parents=True)
+    account_dir = workdir / "users" / ".accounts"
+    account_dir.mkdir()
+    for user_id in (123, 456):
+        (account_dir / f"{user_id}.json").write_text(
+            json.dumps({"profile": {"user_id": user_id}})
+        )
+    for name in ("me.json", "latest_chats.json", "folders.json", "other.json"):
+        (user_dir / name).write_text("{}")
+    record = workdir / "signs" / "test" / "sign_record.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"2026-01-01": "one", "2026-02-02": "two"}))
+    with TestClient(create_app(api_settings)) as client:
+        assert client.delete("/api/v1/users/123/cache").status_code == 401
+        assert client.delete("/api/v1/task-history").status_code == 401
+        client.headers.update(AUTH)
+        assert client.post("/api/v1/sign-records/migrate").json()["records"] == 2
+        assert client.post("/api/v1/sign-records/migrate").json()["records"] == 0
+        assert client.delete("/api/v1/sign-records").status_code == 422
+        assert (
+            client.delete("/api/v1/sign-records?before=2026-02-01").json()["records"]
+            == 1
+        )
+        assert client.delete("/api/v1/users/123/cache").status_code == 204
+        assert sorted(p.name for p in user_dir.iterdir()) == ["other.json"]
+        assert sorted(p.name for p in account_dir.iterdir()) == ["456.json"]
+        assert record.exists()
+
+        client.put("/api/v1/configs/signer/daily", json=signer_payload())
+        client.post("/api/v1/actions/run-once", json={"task_name": "daily"})
+        client.post(
+            "/api/v1/tasks",
+            json={"task_name": "daily", "kind": "signer", "account": "other"},
+        )
+        assert client.delete("/api/v1/task-history").json() == {"removed": 1}
+        assert [task["status"] for task in client.get("/api/v1/tasks").json()] == [
+            "running"
+        ]
+    with TestClient(create_app(api_settings), headers=AUTH) as client:
+        assert [t["mode"] for t in client.get("/api/v1/tasks").json()] == ["persistent"]

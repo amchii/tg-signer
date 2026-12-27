@@ -32,7 +32,7 @@ class MigrationSummary:
 
 class SignRecordStore:
     DB_FILENAME = "data.sqlite3"
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, workdir: str | Path):
         self.workdir = Path(workdir)
@@ -57,6 +57,7 @@ class SignRecordStore:
         # v2/v3 步骤，无需重写初始化逻辑。
         migrations = {
             1: self._migrate_to_v1,
+            2: self._migrate_to_v2,
         }
         for target_version in range(version + 1, self.SCHEMA_VERSION + 1):
             migration = migrations.get(target_version)
@@ -95,6 +96,62 @@ class SignRecordStore:
             """
         )
 
+    @staticmethod
+    def _migrate_to_v2(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS sign_stats (
+                task_name TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                sign_date TEXT NOT NULL,
+                attempted INTEGER NOT NULL,
+                succeeded INTEGER NOT NULL,
+                PRIMARY KEY(task_name, user_id, sign_date)
+            )"""
+        )
+
+    def record_stats(
+        self,
+        task_name: str,
+        user_id: str,
+        sign_date: str,
+        attempted: int,
+        succeeded: int,
+    ) -> None:
+        """按天累计实际执行的对话数，不能从去重后的签到日期反推成功率。"""
+        if not attempted:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO sign_stats VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(task_name, user_id, sign_date) DO UPDATE SET
+                       attempted=attempted+excluded.attempted,
+                       succeeded=succeeded+excluded.succeeded""",
+                (task_name, user_id, sign_date, attempted, succeeded),
+            )
+
+    def daily_stats(self) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT task_name AS task, user_id, sign_date AS date, attempted, succeeded FROM sign_stats"
+            )
+            return [dict(row) for row in rows]
+
+    def clear_before(self, before: str) -> dict[str, int]:
+        # 每个任务和用户的最后一条记录仍用于重启时判断是否到期。
+        with self._connect() as conn:
+            removed = conn.execute(
+                """DELETE FROM sign_records WHERE sign_date < ? AND
+                   (task_name, user_id, sign_date) NOT IN (
+                       SELECT task_name, user_id, MAX(sign_date) FROM sign_records
+                       GROUP BY task_name, user_id
+                   )""",
+                (before,),
+            ).rowcount
+            stats = conn.execute(
+                "DELETE FROM sign_stats WHERE sign_date < ?", (before,)
+            ).rowcount
+        return {"records": removed, "stats": stats}
+
     def _upsert_records(
         self,
         conn: sqlite3.Connection,
@@ -104,6 +161,7 @@ class SignRecordStore:
         *,
         account: str | None = None,
         source: str = "runtime",
+        preserve_existing: bool = False,
     ) -> int:
         rows = [
             (
@@ -118,8 +176,7 @@ class SignRecordStore:
         ]
         if not rows:
             return 0
-        conn.executemany(
-            """
+        query = """
             INSERT INTO sign_records (
                 task_name,
                 user_id,
@@ -128,14 +185,16 @@ class SignRecordStore:
                 account,
                 source
             ) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(task_name, user_id, sign_date) DO UPDATE SET
+            ON CONFLICT(task_name, user_id, sign_date) DO
+            """
+        if preserve_existing:
+            query += " NOTHING"
+        else:
+            query += """ UPDATE SET
                 signed_at = excluded.signed_at,
                 account = excluded.account,
-                source = excluded.source
-            """,
-            rows,
-        )
-        return len(rows)
+                source = excluded.source"""
+        return conn.executemany(query, rows).rowcount
 
     def upsert_record(
         self,
@@ -162,11 +221,15 @@ class SignRecordStore:
         old, new = source.name, target.name
         with self._connect() as conn:
             if conn.execute(
-                "SELECT 1 FROM sign_records WHERE task_name=? LIMIT 1", (new,)
+                "SELECT 1 FROM sign_records WHERE task_name=? UNION ALL SELECT 1 FROM sign_stats WHERE task_name=? LIMIT 1",
+                (new, new),
             ).fetchone():
                 raise FileExistsError(new)
             conn.execute(
                 "UPDATE sign_records SET task_name=? WHERE task_name=?", (new, old)
+            )
+            conn.execute(
+                "UPDATE sign_stats SET task_name=? WHERE task_name=?", (new, old)
             )
             source.rename(target)
             try:
@@ -302,6 +365,7 @@ class SignRecordStore:
         *,
         legacy_user_id: str | None = None,
         remove_files: bool = False,
+        preserve_existing: bool = False,
         account: str | None = None,
     ) -> MigrationSummary:
         summary = MigrationSummary()
@@ -318,13 +382,18 @@ class SignRecordStore:
                     summary.skipped_files.append(path)
                     continue
                 task_name, user_id = resolved
+                records = self.load_json_records(path)
+                if not records:
+                    summary.skipped_files.append(path)
+                    continue
                 count = self._upsert_records(
                     conn,
                     task_name,
                     user_id,
-                    self.load_json_records(path).items(),
+                    records.items(),
                     account=account,
                     source="json_migrated",
+                    preserve_existing=preserve_existing,
                 )
                 if count == 0:
                     continue
@@ -359,7 +428,11 @@ class SignRecordStore:
         users_dir = self.workdir / "users"
         if not users_dir.is_dir():
             return None
-        user_ids = sorted(path.name for path in users_dir.iterdir() if path.is_dir())
+        user_ids = [
+            path.name
+            for path in users_dir.iterdir()
+            if path.is_dir() and path.name.isdigit()
+        ]
         if len(user_ids) == 1:
             return user_ids[0]
         return None
