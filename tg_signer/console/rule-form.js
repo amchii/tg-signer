@@ -72,17 +72,21 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
 
   function json(model, key, label) {
     const control = el("textarea", { rows: 3, spellcheck: "false", className: "json-field" });
-    control.value = JSON.stringify(model[key] ?? {}, null, 2);
+    const raw = model[key];
+    control.value = typeof raw === "string" ? raw : JSON.stringify(raw ?? {}, null, 2);
+    if (typeof raw === "string") control.setCustomValidity("请填写有效的 JSON 对象");
     control.oninput = () => {
       try {
         const value = JSON.parse(control.value || "{}");
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("需填写 JSON 对象");
         model[key] = value;
         control.setCustomValidity("");
-        edited();
       } catch (error) {
+        // 暂存还未写完的内容，添加其他动作时不会清掉输入。
+        model[key] = control.value;
         control.setCustomValidity(error.message);
       }
+      edited();
     };
     return field(label, control);
   }

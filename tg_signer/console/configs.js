@@ -27,11 +27,15 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
   let kind, selected, entries = [], discovery;
   let request = 0;
   let mode, originalText = "", originalYaml = null;
+  // 只切换视图时保留 YAML 原文和注释，实际修改表单后才重新序列化。
+  let yamlDraft = null;
   const preferred = { signer: "form", monitor: "form", automation: "form" };
 
   function dirty() {
-    return Boolean($(".json-field:invalid", form)) || (!selected && Boolean(nameField.value)) ||
-      editor.value !== (mode === "yaml" ? originalYaml : originalText);
+    if (!selected && nameField.value) return true;
+    if (mode === "yaml") return editor.value !== originalYaml;
+    return editor.value !== originalText ||
+      Boolean(originalYaml && yamlDraft?.text === editor.value && yamlDraft.source !== originalYaml);
   }
 
   function confirmDiscard() {
@@ -42,7 +46,7 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     request++;
     layout.inert = editor.readOnly = false;
     nameField.value = editor.value = originalText = "";
-    originalYaml = null;
+    originalYaml = yamlDraft = null;
     mode = null;
     form.replaceChildren();
   }
@@ -62,6 +66,7 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
 
   function readDraft() {
     if (mode === "yaml") return editor.value;
+    if ($(".json-field:invalid", form)) throw new Error("请先修正表单中的 JSON 格式");
     const payload = JSON.parse(editor.value);
     if (!payload || Array.isArray(payload) || typeof payload !== "object") {
       throw new Error("配置顶层必须是 JSON 对象");
@@ -145,6 +150,7 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     nameField.readOnly = Boolean(selected);
     originalText = jsonText(entry?.payload || templates[kind]);
     originalYaml = entry?.yaml_source ?? null;
+    yamlDraft = originalYaml !== null ? { text: originalText, source: originalYaml } : null;
     editor.value = originalYaml ?? originalText;
     display(originalYaml !== null ? "yaml" : preferred[kind]);
     status.textContent = !selected ? "新配置尚未保存"
@@ -196,14 +202,19 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
       const id = request;
       const wasDirty = dirty();
       const converting = next === "yaml";
-      const original = converting ? originalYaml : originalText;
-      if (!wasDirty && original !== null) editor.value = original;
-      else {
+      if (converting && editor.value === yamlDraft?.text) {
+        editor.value = yamlDraft.source;
+      } else if (!converting && editor.value === yamlDraft?.source) {
+        editor.value = yamlDraft.text;
+      } else {
         const result = await api(pathFor(kind, "draft") + "/validate?yaml=" + converting, {
           method: "POST", body: readDraft(),
         });
         if (id !== request) return;
-        editor.value = converting ? result.yaml_source : jsonText(result.payload);
+        yamlDraft = converting
+          ? { text: editor.value, source: result.yaml_source }
+          : { text: jsonText(result.payload), source: editor.value };
+        editor.value = converting ? yamlDraft.source : yamlDraft.text;
         if (!wasDirty && converting) originalYaml = editor.value;
       }
     }
@@ -268,7 +279,8 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
       const warning = kind === "automation" ? "启动触发器将再次执行。" : "";
       if (!confirm("配置正在使用。保存并重启 " + active.length + " 个运行中持久任务？已暂停的任务将保持暂停。" + warning)) return;
     }
-    const entry = await api(path + (active.length ? "?restart=true" : ""), { method: "PUT", body });
+    const content = selected && yamlDraft?.text === editor.value ? yamlDraft.source : body;
+    const entry = await api(path + (active.length ? "?restart=true" : ""), { method: "PUT", body: content });
     if (id !== request) return;
     const list = await loadConfigNames(kind);
     if (id !== request) return;
@@ -339,7 +351,10 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     if (data.version !== 1 || !Array.isArray(data.configs) || !data.configs.length) {
       throw new Error("请选择由「全部备份」生成的 JSON 文件");
     }
-    const drafts = data.configs.map(({ kind, name, content }) => ({ path: pathFor(kind, name), body: content }));
+    const drafts = data.configs.map(({ kind, name, content }) => ({
+      path: pathFor(kind, name.trim()), body: content, label: kind + "/" + name,
+    }));
+    if (new Set(drafts.map((item) => item.path)).size !== drafts.length) throw new Error("备份中存在同名配置，请先检查文件");
     const existing = new Set((await loadAllConfigs()).flat().map((item) => pathFor(item.kind, item.name)));
     const conflicts = drafts.filter(({ path }) => existing.has(path));
     const overwrite = conflicts.length && confirm("有 " + conflicts.length + " 个同名配置。确定覆盖？取消将跳过同名配置。");
@@ -347,13 +362,19 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     if (!chosen.length) return toast("没有需要恢复的配置");
     if (!confirm("将恢复 " + chosen.length + " 个配置，不会启动任务。确定继续？")) return;
     // 整份备份先校验，再逐份恢复。遇到在用配置时给出具体名称。
-    for (const { path, body } of chosen) await api(path + "/validate", { method: "POST", body });
+    for (const { path, body, label } of chosen) {
+      try {
+        await api(path + "/validate", { method: "POST", body });
+      } catch (error) {
+        throw new Error(label + " 校验未通过，未写入任何配置。" + error.message);
+      }
+    }
     const failed = [];
-    for (const { path, body } of chosen) {
+    for (const { path, body, label } of chosen) {
       try {
         await api(path, { method: "PUT", body });
       } catch (error) {
-        failed.push(decodeURIComponent(path.split("/").slice(-2).join("/")) + " · " + error.message);
+        failed.push(label + " · " + error.message);
         if (error.status === 401) break;
       }
     }

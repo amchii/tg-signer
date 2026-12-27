@@ -215,8 +215,12 @@ def test_yaml_draft_and_backup(console, tmp_path):
     page.get_by_label("YAML 配置内容").fill(text)
     page.click("#save-config")
     expect(page.locator("#config-status")).to_contain_text("已保存")
+    text = "# 新的注释\nrules: []\n"
+    page.get_by_label("YAML 配置内容").fill(text)
     page.click("#form-mode")
-    page.click("#yaml-mode")
+    expect(page.locator("#dirty-indicator")).to_be_visible()
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
     expect(page.locator("#config-editor")).to_have_value(text)
     page.on("dialog", lambda d: d.accept())
     with page.expect_download() as info:
