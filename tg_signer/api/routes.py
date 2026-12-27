@@ -361,7 +361,7 @@ async def put_config(
     payload: dict[str, Any] | str = Body(),
 ):
     manager = _manager(request)
-    if await manager.has_active_config(kind, name.strip()):
+    if await manager.has_active_config(kind, name.strip(), include_paused=False):
         raise ApiError(409, "config_in_use", "运行中的任务不能修改配置")
     try:
         entry = save_config(kind, name, payload, _settings(request).workdir)
@@ -556,15 +556,53 @@ async def task_logs(
     )
 
 
-@api_router.post("/tasks/{task_id}/stop", response_model=TaskResponse)
-async def stop_task(task_id: str, request: Request):
+async def _control_task(request: Request, task_id: str, action: str):
+    manager = _manager(request)
     try:
-        task = await _manager(request).stop(task_id)
+        if action == "resume":
+            task = await manager.resume(task_id)
+        elif action == "restart":
+            task = await manager.restart(task_id)
+        elif action == "retry-failed":
+            task = await manager.retry_failed(task_id)
+        elif action == "pause":
+            task = await manager.stop(task_id, pause=True)
+        else:
+            task = await manager.stop(task_id)
+        return _task_response(task)
     except TaskNotFoundError:
         raise ApiError(404, "task_not_found", f"任务不存在: {task_id}")
+    except TaskConflictError as exc:
+        raise ApiError(409, "task_conflict", str(exc)) from exc
     except TaskStopTimeoutError as exc:
-        raise ApiError(504, "task_stop_timeout", str(exc))
-    return _task_response(task)
+        raise ApiError(504, "task_stop_timeout", str(exc)) from exc
+
+
+@api_router.post("/tasks/{task_id}/stop", response_model=TaskResponse)
+async def stop_task(task_id: str, request: Request):
+    return await _control_task(request, task_id, "stop")
+
+
+@api_router.post("/tasks/{task_id}/pause", response_model=TaskResponse)
+async def pause_task(task_id: str, request: Request):
+    return await _control_task(request, task_id, "pause")
+
+
+@api_router.post("/tasks/{task_id}/resume", response_model=TaskResponse)
+async def resume_task(task_id: str, request: Request):
+    return await _control_task(request, task_id, "resume")
+
+
+@api_router.post("/tasks/{task_id}/restart", response_model=TaskResponse)
+async def restart_task(task_id: str, request: Request):
+    return await _control_task(request, task_id, "restart")
+
+
+@api_router.post(
+    "/tasks/{task_id}/retry-failed", response_model=TaskResponse, status_code=202
+)
+async def retry_failed_task(task_id: str, request: Request):
+    return await _control_task(request, task_id, "retry-failed")
 
 
 @api_router.post(

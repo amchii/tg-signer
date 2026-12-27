@@ -23,6 +23,7 @@ TaskMode = Literal["one_shot", "persistent"]
 TaskStatus = Literal[
     "starting",
     "running",
+    "paused",
     "stopping",
     "completed",
     "stopped",
@@ -32,6 +33,7 @@ TERMINAL_STATUSES: set[TaskStatus] = {"completed", "stopped", "failed"}
 STATUS_MESSAGES = {
     "starting": "正在启动任务",
     "running": "任务运行中",
+    "paused": "任务已暂停",
     "stopping": "正在停止任务",
     "completed": "任务已完成",
     "stopped": "任务已停止",
@@ -71,6 +73,12 @@ class TaskSpec:
     on_login: Callable[[int], None] | None = field(
         default=None, repr=False, compare=False
     )
+    on_schedule: Callable[[datetime | None], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    on_result: Callable[[SignResult], None] | None = field(
+        default=None, repr=False, compare=False
+    )
     restored: bool = False
 
     @property
@@ -101,6 +109,17 @@ class ManagedTask:
     error: str | None = None
     warning: str | None = None
     log: RunLog = field(default_factory=RunLog, repr=False)
+    pause_requested: bool = False
+    next_run_at: datetime | None = None
+    failed_targets: list = field(default_factory=list)
+    sign_summary: dict | None = None
+
+    def set_schedule(self, value: datetime | None) -> None:
+        self.next_run_at = value
+
+    def record_sign(self, value: SignResult) -> None:
+        self.failed_targets = value.failed_targets
+        self.result = self.sign_summary = value.to_dict()
 
     def set_warning(self, message: str) -> None:
         self.warning = message
@@ -117,6 +136,8 @@ class ManagedTask:
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "next_run_at": self.next_run_at,
+            "can_retry": bool(self.failed_targets) and not self.active,
             "result": self.result,
             "error": self.error,
             "warning": self.warning,
@@ -139,6 +160,9 @@ class ManagedTask:
             started_at=datetime.fromisoformat(data["started_at"]),
             finished_at=datetime.fromisoformat(data["finished_at"]),
             result=data["result"],
+            sign_summary=data["result"],
+            user_id=data.get("user_id"),
+            failed_targets=data.get("failed_targets", []),
             error=data["error"],
             warning=data["warning"],
             log=RunLog(data["lines"]),
@@ -188,13 +212,15 @@ class TaskManager:
     def _save_active(self, changed: ManagedTask | None = None) -> None:
         if self._history is None:
             return
-        tasks = [
-            {**task.spec.parameters(), "user_id": task.user_id}
-            for task in self._tasks.values()
-            if task.spec.mode == "persistent"
-            and task.user_id is not None
-            and task.status in {"starting", "running"}
-        ]
+        tasks = []
+        for task in self._tasks.values():
+            if task.spec.mode != "persistent":
+                continue
+            data = {**task.spec.parameters(), "user_id": task.user_id}
+            if task.status == "paused" or task.pause_requested:
+                tasks.append({**data, "paused": True})
+            elif task.status in {"starting", "running"} and task.user_id is not None:
+                tasks.append(data)
         try:
             self._history.save_active(tasks)
             self._active_dirty = False
@@ -216,7 +242,11 @@ class TaskManager:
                 )
             return
         task.user_id = user_id
-        if not self._shutting_down and not task.stop_event.is_set():
+        if (
+            task.spec.mode == "persistent"
+            and not self._shutting_down
+            and not task.stop_event.is_set()
+        ):
             self._save_active(task)
 
     async def restore(self) -> None:
@@ -227,17 +257,26 @@ class TaskManager:
                 spec = TaskSpec(
                     kind=params["kind"],
                     mode="persistent",
+                    restored=True,
                     task_name=validate_resource_name(params["task_name"]),
                     account=validate_resource_name(params["account"]),
                     num_of_dialogs=params["num_of_dialogs"],
                     folder=params["folder"],
                 )
-                await self.start(spec, restore_user_id=params["user_id"])
+                await self.start(
+                    spec,
+                    restore_user_id=params["user_id"],
+                    paused=params.get("paused", False),
+                )
             except Exception:
                 logger.exception("无法恢复持久任务")
 
     async def start(
-        self, spec: TaskSpec, *, restore_user_id: int | None = None
+        self,
+        spec: TaskSpec,
+        *,
+        restore_user_id: int | None = None,
+        paused: bool = False,
     ) -> ManagedTask:
         async with self._lock:
             if self._shutting_down:
@@ -253,40 +292,83 @@ class TaskManager:
             managed = ManagedTask(
                 id=uuid4().hex,
                 spec=spec,
-                status="starting",
+                status="paused" if paused else "starting",
                 stop_event=asyncio.Event(),
                 started_at=datetime.now(timezone.utc),
                 user_id=restore_user_id,
             )
-            if restore_user_id is not None:
-                managed.log.record("INFO", "服务重启，自动恢复持久任务")
+            if restore_user_id is not None and not paused and spec.mode == "persistent":
+                managed.log.record(
+                    "INFO", "自动恢复持久任务" if spec.restored else "重新启动持久任务"
+                )
             self._tasks[managed.id] = managed
             self._record_status(managed)
             self._active_keys[spec.active_key] = managed.id
-            managed.asyncio_task = asyncio.create_task(
-                self._run(managed),
-                name=f"tg-signer:{spec.kind}:{spec.account}:{spec.task_name}",
-            )
+            if not paused:
+                self._launch(managed)
             return managed
 
+    def _launch(self, task: ManagedTask) -> None:
+        spec = task.spec
+        task.asyncio_task = asyncio.create_task(
+            self._run(task),
+            name=f"tg-signer:{spec.kind}:{spec.account}:{spec.task_name}",
+        )
+
+    async def resume(self, task_id: str) -> ManagedTask:
+        async with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                raise TaskNotFoundError(task_id)
+            if self._shutting_down or task.status != "paused":
+                raise TaskConflictError("只能恢复已暂停的任务")
+            task.stop_event = asyncio.Event()
+            task.status = "starting"
+            task.pause_requested = False
+            task.error = task.warning = None
+            self._record_status(task)
+            self._save_active(task)
+            self._launch(task)
+            return task
+
+    async def restart(self, task_id: str) -> ManagedTask:
+        task = await self.get(task_id)
+        if task.spec.mode != "persistent" or task.status == "stopping":
+            raise TaskConflictError("只能重新启动持久任务，请先等待停止完成")
+        if task.active:
+            await self.stop(task.id)
+        return await self.start(
+            replace(task.spec, restored=False), restore_user_id=task.user_id
+        )
+
+    async def retry_failed(self, task_id: str) -> ManagedTask:
+        task = await self.get(task_id)
+        if task.active or not task.failed_targets:
+            raise TaskConflictError("仅支持重试已结束签到任务中的失败对话")
+        spec = replace(
+            task.spec, mode="one_shot", options={"retry_targets": task.failed_targets}
+        )
+        return await self.start(spec, restore_user_id=task.user_id)
+
     async def _run(self, managed: ManagedTask) -> None:
-        sign_summary = None
         try:
             if managed.stop_event.is_set():
                 managed.status = "stopped"
                 return
             managed.status = "running"
             self._record_status(managed)
-            spec = replace(managed.spec, on_progress=managed.log.record)
-            if spec.mode == "persistent":
-                spec = replace(
-                    spec,
-                    restored=managed.user_id is not None,
-                    on_login=lambda user_id: self._bind_user(managed, user_id),
-                )
+            spec = replace(
+                managed.spec,
+                on_progress=managed.log.record,
+                on_schedule=managed.set_schedule,
+                on_result=managed.record_sign,
+                restored=managed.user_id is not None
+                and managed.spec.mode == "persistent",
+                on_login=lambda user_id: self._bind_user(managed, user_id),
+            )
             if spec.kind == "signer" and spec.folder is not None:
                 spec = replace(spec, on_folder_warning=managed.set_warning)
-            managed.result = await self._runner(spec, managed.stop_event)
+            result = await self._runner(spec, managed.stop_event)
         except asyncio.CancelledError:
             managed.status = "stopped"
         except BaseException as exc:  # noqa: BLE001
@@ -308,61 +390,83 @@ class TaskManager:
             )
         else:
             managed.status = "stopped" if managed.stop_event.is_set() else "completed"
-            if isinstance(managed.result, SignResult):
-                result = managed.result
-                sign_summary = result.to_dict()
-                managed.result = sign_summary
+            if isinstance(result, SignResult):
+                managed.record_sign(result)
                 if result.error and managed.status == "completed":
                     managed.status = "failed"
                     managed.error = result.error
+            elif result is not None:
+                managed.result = result
         finally:
-            managed.finished_at = datetime.now(timezone.utc)
-            self._record_status(managed)
-            async with self._lock:
-                self._active_keys.pop(managed.spec.active_key, None)
-                if (
-                    managed.user_id is not None
-                    and not self._shutting_down
-                    and not managed.stop_event.is_set()
-                ):
-                    self._save_active(managed)
-            if self._history is not None:
-                # 只保留签到统计，定时消息的请求参数和返回值可能包含消息正文。
-                snapshot = managed.to_dict()
-                snapshot.update(
-                    started_at=managed.started_at.isoformat(),
-                    finished_at=managed.finished_at.isoformat(),
-                    result=sign_summary,
-                    lines=managed.log.tail(MAX_RUN_LOG_TAIL),
-                )
-                write = asyncio.get_running_loop().run_in_executor(
-                    None, self._history.save, snapshot, self._max_terminal_tasks
-                )
-                self._history_writes.add(write)
-                try:
-                    await write
-                except sqlite3.Error:
-                    logger.exception("无法保存任务历史: task_id=%s", managed.id)
-                finally:
-                    self._history_writes.discard(write)
+            managed.next_run_at = None
+            if managed.pause_requested and managed.status == "stopped":
+                # Worker 已经释放连接和监听器。保留任务 ID 和占用键，恢复时重新读配置。
+                managed.status = "paused"
+                managed.asyncio_task = None
+                self._record_status(managed)
+            else:
+                await self._finish(managed)
 
-    async def stop(self, task_id: str) -> ManagedTask:
+    async def _finish(self, managed: ManagedTask) -> None:
+        managed.finished_at = datetime.now(timezone.utc)
+        self._record_status(managed)
+        async with self._lock:
+            self._active_keys.pop(managed.spec.active_key, None)
+            if not self._shutting_down and managed.spec.mode == "persistent":
+                if managed.pause_requested or (
+                    managed.user_id is not None and not managed.stop_event.is_set()
+                ):
+                    managed.pause_requested = False
+                    self._save_active(managed)
+        if self._history is not None:
+            # 只保留签到统计，定时消息的请求参数和返回值可能包含消息正文。
+            snapshot = managed.to_dict()
+            snapshot.update(
+                started_at=managed.started_at.isoformat(),
+                finished_at=managed.finished_at.isoformat(),
+                result=managed.sign_summary,
+                failed_targets=managed.failed_targets,
+                user_id=managed.user_id,
+                lines=managed.log.tail(MAX_RUN_LOG_TAIL),
+            )
+            write = asyncio.get_running_loop().run_in_executor(
+                None, self._history.save, snapshot, self._max_terminal_tasks
+            )
+            self._history_writes.add(write)
+            try:
+                await write
+            except sqlite3.Error:
+                logger.exception("无法保存任务历史: task_id=%s", managed.id)
+            finally:
+                self._history_writes.discard(write)
+
+    async def stop(self, task_id: str, *, pause: bool = False) -> ManagedTask:
         async with self._lock:
             managed = self._tasks.get(task_id)
             if managed is None:
                 raise TaskNotFoundError(task_id)
-            if not managed.active:
+            if pause and (managed.spec.mode != "persistent" or not managed.active):
+                raise TaskConflictError("只能暂停运行中的持久任务")
+            if not managed.active or (pause and managed.status == "paused"):
                 return managed
-            if not managed.stop_event.is_set():
+            was_paused = managed.status == "paused"
+            if not managed.stop_event.is_set() or was_paused:
+                managed.pause_requested = pause
                 managed.status = "stopping"
                 self._record_status(managed)
                 managed.stop_event.set()
                 if self._shutting_down:
                     managed.log.record("INFO", "服务正在关闭")
-                elif managed.user_id is not None:
+                elif managed.spec.mode == "persistent":
                     self._save_active(managed)
+            elif pause != managed.pause_requested and not self._shutting_down:
+                raise TaskConflictError("正在停止或暂停，请稍后再试")
             asyncio_task = managed.asyncio_task
 
+        if was_paused:
+            managed.status = "stopped"
+            await self._finish(managed)
+            return managed
         if asyncio_task is None:
             return managed
         try:
@@ -407,11 +511,16 @@ class TaskManager:
                 reverse=True,
             )
 
-    async def has_active_config(self, kind: TaskKind, task_name: str) -> bool:
+    async def has_active_config(
+        self, kind: TaskKind, task_name: str, *, include_paused: bool = True
+    ) -> bool:
         async with self._lock:
             return any(
-                key_kind == kind and key_task_name == task_name
-                for key_kind, _account, key_task_name in self._active_keys
+                task.spec.kind == kind
+                and task.spec.task_name == task_name
+                and task.active
+                and (include_paused or task.status != "paused")
+                for task in self._tasks.values()
             )
 
     async def shutdown(self) -> None:
@@ -498,6 +607,9 @@ class WorkerRuntime:
             try:
                 worker = UserSigner(**common)
                 worker.folder_warning = spec.on_folder_warning
+                worker.on_schedule = spec.on_schedule
+                worker.on_sign_result = spec.on_result
+                worker.retry_targets = spec.options.get("retry_targets")
                 if self.sign_log is not None:
                     worker.sign_progress = self.sign_log.record
                 return await worker.run(
@@ -534,6 +646,7 @@ class WorkerRuntime:
             from tg_signer.automation import UserAutomation
 
             worker = UserAutomation(**common)
+            worker.on_schedule = spec.on_schedule
             return await worker.run(
                 spec.num_of_dialogs,
                 stop_event=stop_event,

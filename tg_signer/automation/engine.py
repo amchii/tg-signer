@@ -270,6 +270,17 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             f"timer 执行完成: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat() if next_run else 'None'}",
                             level="DEBUG",
                         )
+            if self.on_schedule:
+                pending = (
+                    self.state.get_trigger_next_run(
+                        rule.id, self.trigger_id(rule, trigger, i)
+                    )
+                    for rule in cfg.rules
+                    if rule.enabled
+                    for i, trigger in enumerate(rule.triggers)
+                    if trigger.type == "timer"
+                )
+                self.on_schedule(min((t for t in pending if t), default=None))
             await asyncio.sleep(self._tick_seconds)
 
     async def on_message(self, client, message: Message):

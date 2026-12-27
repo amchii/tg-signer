@@ -163,6 +163,8 @@ class TaskResponse(ApiModel):
     status: TaskStatus
     started_at: datetime
     finished_at: datetime | None = None
+    next_run_at: datetime | None = None
+    can_retry: bool = False
     result: Any = None
     error: str | None = None
     warning: str | None = None

@@ -1057,3 +1057,99 @@ def test_console_message_actions(settings, telegram_server):
             ).status_code
             == 502
         )
+
+
+def wait_task(client, path, condition):
+    for _ in range(300):
+        task = client.get(path).json()
+        if condition(task):
+            return task
+        time.sleep(0.01)
+    pytest.fail(f"未等到任务更新: {task['status']}")
+
+
+def test_pause_release_restore_and_restart(settings, telegram_server):
+    payload = {"kind": "signer", "task_name": "daily"}
+    config = "/api/v1/configs/signer/daily"
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+        response = client.post("/api/v1/tasks", json=payload)
+        path = "/api/v1/tasks/" + response.json()["id"]
+        running = wait_task(client, path, lambda task: task["next_run_at"])
+        assert running["result"]["succeeded"] == 1
+        assert client.post(path + "/resume").status_code == 409
+        assert client.post(path + "/pause").json()["status"] == "paused"
+        assert not SESSION_LEASES._states
+        assert client.post("/api/v1/tasks", json=payload).status_code == 409
+        assert client.delete(config).status_code == 409
+        cfg = client.get(config).json()["payload"]
+        cfg["sign_at"] = "*/10 * * * *"
+        assert client.put(config, json=cfg).status_code == 200
+        assert client.get(path).json()["next_run_at"] is None
+    history = TaskHistoryStore(settings.workdir)
+    assert history.active()[0]["paused"]
+    started = len(telegram_server.started)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        paused = next(
+            t for t in client.get("/api/v1/tasks").json() if t["status"] == "paused"
+        )
+        assert len(telegram_server.started) == started
+        path = "/api/v1/tasks/" + paused["id"]
+        assert client.post(path + "/resume").json()["id"] == paused["id"]
+        resumed = wait_task(client, path, lambda task: task["next_run_at"])
+        assert datetime.fromisoformat(resumed["next_run_at"]).minute % 10 == 0
+        assert "paused" not in history.active()[0]
+        new = client.post(path + "/restart").json()
+        assert new["id"] != paused["id"]
+        path = "/api/v1/tasks/" + new["id"]
+        wait_task(client, path, lambda task: task["next_run_at"])
+        client.post(path + "/pause")
+        assert client.post(path + "/stop").json()["status"] == "stopped"
+        assert not history.active()
+    assert not SESSION_LEASES._states
+    assert (
+        sum(
+            isinstance(q, raw.functions.messages.SendMessage)
+            for q in telegram_server.queries
+        )
+        == 1
+    )
+
+
+def test_retry_failed_only_original_topic_after_restart(
+    settings, telegram_server, monkeypatch
+):
+    visited = []
+
+    async def sign(_self, chat):
+        visited.append(chat.message_thread_id)
+        if chat.message_thread_id == 8 and len(visited) == 2:
+            raise ValueError("bad")
+
+    monkeypatch.setattr(core.UserSigner, "sign_a_chat", sign)
+    config = "/api/v1/configs/signer/daily"
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT, CHAT)
+        cfg = client.get(config).json()["payload"]
+        for topic, chat in enumerate(cfg["chats"], 7):
+            chat["message_thread_id"] = topic
+        assert client.put(config, json=cfg).status_code == 200
+        task = run_once(client)
+        assert task["can_retry"] and visited == [7, 8]
+        path = "/api/v1/tasks/" + task["id"]
+        assert client.post(path + "/pause").status_code == 409
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        response = client.post(path + "/retry-failed")
+        assert response.status_code == 202
+        retried = "/api/v1/tasks/" + response.json()["id"]
+        result = wait_task(client, retried, lambda t: t["finished_at"])
+        assert result["result"]["succeeded"] == 1 and visited == [7, 8, 8]
+        assert client.post(retried + "/retry-failed").status_code == 409
+        cfg["chats"].reverse()
+        client.put(config, json=cfg)
+        response = client.post(path + "/retry-failed")
+        skipped = wait_task(
+            client, "/api/v1/tasks/" + response.json()["id"], lambda t: t["finished_at"]
+        )
+        assert "目标已变更" in skipped["error"]
+        assert visited == [7, 8, 8]

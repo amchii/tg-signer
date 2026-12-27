@@ -12,7 +12,7 @@ import time
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager, closing, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import count
 from traceback import format_tb
@@ -138,6 +138,7 @@ class FolderNotFound(ChatFolderError):
 class SignResult:
     total: int
     failed_chats: list[ChatId]
+    failed_targets: list[tuple[int, ChatId, int | None]] = field(default_factory=list)
 
     @property
     def succeeded(self) -> int:
@@ -760,6 +761,7 @@ class BaseUserWorker(Generic[ConfigT]):
     def config(self, value):
         self._config = value
 
+    on_schedule: Callable[[datetime | None], None] | None = None
     folder_warning: Callable[[str], None] | None = None
     sign_progress: Callable[[str, str, str, str], None] | None = None
 
@@ -1332,6 +1334,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
     _tasks_dir = "signs"
     cfg_cls = SignConfigV3
     context: UserSignerWorkerContext
+    on_sign_result: Callable[[SignResult], None] | None = None
+    retry_targets: list[tuple[int, ChatId, int | None]] | None = None
 
     def ensure_ctx(self) -> UserSignerWorkerContext:
         return UserSignerWorkerContext(
@@ -1648,15 +1652,27 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             )
 
         config = self.load_config(self.cfg_cls)
-        if config.requires_ai:
+        chats = list(enumerate(config.chats))
+        if self.retry_targets is not None:
+            # 同一对话可配置多次，包含不同话题。重试前先核对全部目标，再发送。
+            chats = []
+            for index, chat_id, topic_id in self.retry_targets:
+                if index >= len(config.chats) or (
+                    config.chats[index].chat_id,
+                    config.chats[index].message_thread_id,
+                ) != (chat_id, topic_id):
+                    raise WorkerError("签到目标已变更，请核对配置后重新运行")
+                chats.append((index, config.chats[index]))
+            self.log_progress(f"仅重试上轮失败的 {len(chats)} 个对话")
+        if any(chat.requires_ai for _, chat in chats):
             self.ensure_ai_cfg()
 
         sign_record = self.load_sign_record()
-        chat_ids = [c.chat_id for c in config.chats]
+        chat_ids = [chat.chat_id for _, chat in chats]
 
         async def sign_once() -> SignResult:
-            result = SignResult(total=len(config.chats), failed_chats=[])
-            for chat in config.chats:
+            result = SignResult(total=len(chats), failed_chats=[])
+            for index, chat in chats:
                 route_key = None
                 try:
                     route_key = await self.resolve_chat_route_key(chat)
@@ -1667,6 +1683,9 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     raise
                 except Exception as exc:
                     result.failed_chats.append(chat.chat_id)
+                    result.failed_targets.append(
+                        (index, chat.chat_id, chat.message_thread_id)
+                    )
                     detail = (
                         str(exc)
                         if isinstance(exc, AIRequestError)
@@ -1687,6 +1706,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.log_progress(
                 f"本轮签到成功 {result.succeeded}/{result.total}，失败 {len(result.failed_chats)}"
             )
+            if self.on_sign_result:
+                self.on_sign_result(result)
             return result
 
         def need_sign(last_date_str):
@@ -1742,11 +1763,15 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 seconds=random.randint(0, int(config.random_seconds))
             )
             self.log_progress(f"下次运行时间: {next_run}")
+            if self.on_schedule:
+                self.on_schedule(next_run)
             if await self.sleep_or_stop(
                 stop_event,
-                (next_run - now).total_seconds(),
+                max(0, (next_run - get_now()).total_seconds()),
             ):
                 break
+            if self.on_schedule:
+                self.on_schedule(None)
 
     async def run_once(self, num_of_dialogs, folder: Optional[str] = None):
         return await self.run(
