@@ -253,6 +253,78 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     )
 
 
+def test_rule_examples_preview_and_scope(console, telegram_server):
+    page = console
+    page.click('.setup-options a[href="#/configs/monitor"]')
+    page.get_by_role("button", name="关键词回复").click()
+    page.get_by_label("监听对话", exact=True).fill("@example")
+    review = page.locator("#config-review")
+    expect(review).to_contain_text("营业时间")
+    page.click("#preview-config")
+    view = page.get_by_role("dialog")
+    expect(view.get_by_label("消息文本")).to_have_value("营业时间")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("每天 9:00 到 18:00")
+    view.get_by_label("消息文本").fill("你好")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("没有命中")
+    view.locator(".dialog-close").click()
+    page.once("dialog", lambda d: d.accept())
+    page.click("#new-config")
+    page.get_by_role("button", name="AI 答疑").click()
+    expect(review).to_contain_text("AI 密钥")
+    page.once("dialog", lambda d: d.accept())
+    page.click('#config-kind a[href="#/configs/automation"]')
+    page.get_by_role("button", name="关键词转发").click()
+    source = page.get_by_label("监听对话", exact=True)
+    page.get_by_label("转发目标", exact=True).fill("@destination")
+    page.click("#save-config")
+    expect(source).to_be_focused()
+    page.get_by_text("不限来源对话", exact=True).click()
+    expect(review).to_contain_text("所有对话")
+    source.fill("@source")
+    expect(review).to_contain_text("@source")
+    expect(review).not_to_contain_text("所有对话")
+    page.click("#preview-config")
+    expect(view.get_by_label("来源对话")).to_have_value("@source")
+    expect(view.get_by_label("消息文本")).to_have_value("通知")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("转发原消息")
+    view.locator(".dialog-close").click()
+    assert not any(
+        isinstance(
+            q,
+            (
+                raw.functions.messages.SendMessage,
+                raw.functions.messages.ForwardMessages,
+            ),
+        )
+        for q in telegram_server.queries
+    )
+
+
+def test_timer_example_and_custom_interval(console):
+    page = console
+    page.click('.setup-options a[href="#/configs/automation"]')
+    page.get_by_role("button", name="工作日提醒").click()
+    expect(page.locator("#preview-config")).to_be_hidden()
+    expect(page.locator("#config-review")).to_contain_text("周一至周五 09:00")
+    page.click("#validate-config")
+    destination = page.get_by_label("目标对话", exact=True)
+    expect(destination).to_be_focused()
+    destination.fill("-1000000000005")
+    page.get_by_label("执行周期", exact=True).select_option("interval")
+    page.get_by_label("固定间隔（秒）", exact=True).fill("300")
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    expect(page.locator("#config-review")).to_contain_text("每 300 秒")
+    page.click("#json-mode")
+    data = json.loads(page.locator("#config-editor").input_value())["rules"][0]
+    params = data["triggers"][0]["params"]
+    assert params.get("cron") is None and params["interval_seconds"] == 300
+    assert data["handlers"][0]["params"]["chat_id"] == -1000000000005
+
+
 def test_message_tools_and_settings(console, telegram_server):
     page = console
     page.click('.nav-item[href="#/tools"]')

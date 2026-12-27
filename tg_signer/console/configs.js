@@ -1,6 +1,7 @@
 import { $, $$, element, download, jsonText, previewSchedule } from "./ui.js";
 import { renderSignerForm } from "./signer-form.js";
 import { renderRules } from "./rule-form.js";
+import { renderReview } from "./config-review.js";
 import { pickMember, simulate, showTriggers } from "./rule-dialogs.js";
 
 const templates = {
@@ -18,7 +19,7 @@ function fieldProblem(control) {
   if (validity.rangeUnderflow) return "「" + label + "」不能小于 " + control.min + "。";
   if (validity.stepMismatch) return "「" + label + "」请填写整数。";
   if (validity.typeMismatch && control.type === "url") return "请填写完整的网址，例如 https://example.com/notify。";
-  if (control.classList.contains("chat-id")) return "请选择对话，或填写数字 ID 或 @用户名。";
+  if (control.matches(".chat-id, .rule-chat")) return "请选择对话，或填写数字 ID 或 @用户名。";
   if (label === "发送内容") return "请填写实际签到指令，例如 /checkin。";
   if (label === "按钮文字") return "请填写机器人按钮上的文字，例如 签到。";
   if (label === "匹配内容") return "请填写要匹配的内容，或将匹配方式改为「全部消息」。";
@@ -38,6 +39,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   const editor = $("#config-editor");
   const nameField = $("#config-name");
   const form = $("#signer-form");
+  const review = $("#config-review");
   const status = $("#config-status");
   const problem = element("small", { id: "config-error", role: "alert" });
   const fileInput = $("#config-file");
@@ -66,6 +68,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     originalYaml = yamlDraft = null;
     mode = null;
     form.replaceChildren();
+    review.hidden = true;
+    review.replaceChildren();
     clearProblem();
   }
 
@@ -80,8 +84,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   function markProblem(control, message) {
     clearProblem();
     layout.inert = editor.readOnly = false;
-    for (let parent = control.parentElement; parent; parent = parent.parentElement) {
-      if (parent.tagName === "DETAILS") parent.open = true;
+    for (let details = control.closest("details"); details; details = details.parentElement.closest("details")) {
+      details.open = true;
     }
     control.setAttribute("aria-describedby", problem.id);
     control.setAttribute("aria-invalid", "true");
@@ -109,6 +113,15 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   function writeDraft(data) {
     editor.value = jsonText(data);
     updateDraft();
+    reviewDraft(data);
+  }
+
+  function reviewDraft(data) {
+    renderReview(review, kind, data, settings);
+    $("#preview-config").hidden = kind === "signer"
+      || (kind === "automation" && !data.rules.some((rule) =>
+        rule.enabled !== false && rule.triggers.some((trigger) => trigger.type === "message")))
+      || (kind === "monitor" && !data.match_cfgs.length);
   }
 
   function readDraft() {
@@ -178,14 +191,16 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       } else if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
         throw new Error("请检查 JSON 中的 chats 和 actions 列表");
       } else renderSignerForm(form, config, controls);
+      reviewDraft(config);
     } else {
       form.replaceChildren();
+      review.hidden = true;
+      $("#preview-config").hidden = kind === "signer";
     }
     mode = next;
     loadError.hidden = true;
     $(".editor-panel").hidden = false;
     savedActions();
-    $("#preview-config").hidden = kind === "signer";
     $("#yaml-mode").hidden = kind !== "automation";
     for (const type of ["form", "json", "yaml"]) {
       $("#" + type + "-mode").classList.toggle("is-active", mode === type);
@@ -302,6 +317,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       if (empty) failAt(empty, "请至少添加一个签到动作，例如发送普通文本。");
       for (const control of $$("input, select, textarea", form)) {
         if (!control.validity.valid) failAt(control, fieldProblem(control));
+        if (control.matches(".rule-chat:required") && !control.value.trim()) failAt(control, fieldProblem(control));
         if (control.classList.contains("chat-id") && control.value && !/^([+-]?\d+|@.+)$/.test(control.value.trim())) {
           failAt(control, fieldProblem(control));
         }

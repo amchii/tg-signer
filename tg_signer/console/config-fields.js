@@ -68,6 +68,10 @@ export function scheduleFields(model, { signer = false, timezone, changed, previ
       : custom ? "例如 0 9 * * 1-5 表示周一至周五 09:00。按服务端时区计算。" : "";
     help.hidden = !help.textContent;
     input.hidden = manual;
+    if (manual) {
+      input.replaceChildren();
+      return;
+    }
     const control = el("input", { type: fixed ? "number" : custom ? "text" : "time",
       required: true, min: fixed ? 1 : null, placeholder: custom ? "0 9 * * 1-5" : null });
     control.value = fixed ? interval : custom ? expression ?? "" : time;

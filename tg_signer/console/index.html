@@ -250,28 +250,31 @@
 
         <section class="page" id="page-configs" aria-labelledby="page-title">
           <div class="config-layout">
-            <aside class="panel config-sidebar">
-              <div class="panel-header compact">
-                <div>
-                  <p class="eyebrow">CONFIGURATIONS</p>
-                  <h2>配置列表</h2>
+            <div class="config-column">
+              <aside class="panel config-sidebar">
+                <div class="panel-header compact">
+                  <div>
+                    <p class="eyebrow">CONFIGURATIONS</p>
+                    <h2>配置列表</h2>
+                  </div>
+                  <button class="button button-secondary button-small" id="new-config" type="button">新建</button>
                 </div>
-                <button class="button button-secondary button-small" id="new-config" type="button">新建</button>
-              </div>
-              <div class="segmented segmented-fill" id="config-kind">
-                <a class="is-active" href="#/configs">签到</a>
-                <a href="#/configs/monitor">监控</a>
-                <a href="#/configs/automation">自动化</a>
-              </div>
-              <div class="config-list" id="config-list"></div>
-              <div class="config-files">
-                <button type="button" class="text-button" id="import-config">导入配置</button>
-                <button type="button" class="text-button" id="backup-configs">全部备份</button>
-                <button type="button" class="text-button" id="restore-configs">恢复备份</button>
-                <input type="file" id="config-file" hidden accept=".json,.yaml,.yml">
-              </div>
-              <p class="config-note" id="config-note"></p>
-            </aside>
+                <div class="segmented segmented-fill" id="config-kind">
+                  <a class="is-active" href="#/configs">签到</a>
+                  <a href="#/configs/monitor">监控</a>
+                  <a href="#/configs/automation">自动化</a>
+                </div>
+                <div class="config-list" id="config-list"></div>
+                <div class="config-files">
+                  <button type="button" class="text-button" id="import-config">导入配置</button>
+                  <button type="button" class="text-button" id="backup-configs">全部备份</button>
+                  <button type="button" class="text-button" id="restore-configs">恢复备份</button>
+                  <input type="file" id="config-file" hidden accept=".json,.yaml,.yml">
+                </div>
+                <p class="config-note" id="config-note"></p>
+              </aside>
+              <section class="panel config-review" id="config-review" hidden></section>
+            </div>
 
             <div class="panel empty-state" id="config-load-error" role="alert" hidden>
               <strong></strong>

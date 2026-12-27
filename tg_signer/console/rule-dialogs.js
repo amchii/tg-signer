@@ -1,4 +1,5 @@
 import { element as el, dialog, field, check, formatTime } from "./ui.js";
+import { actions } from "./rule-form.js";
 
 const row = (...children) => el("div", { className: "control-row" }, ...children);
 const hint = (text) => el("small", { className: "hint" }, text);
@@ -43,13 +44,26 @@ export function pickMember(api, accounts, previous, chatId, onPick) {
 }
 
 export function simulate(api, kind, config) {
-  const first = config.match_cfgs?.[0] ?? config.rules?.[0]?.triggers?.find((t) => t.type === "message")?.params;
-  const chat = el("input", { required: true, value: first?.chat_id || first?.chat_ids?.[0] || "", placeholder: "ID 或 @用户名" });
-  const sender = el("input", { placeholder: "ID 或 @用户名" });
-  const replyId = el("input", { type: "number", min: 1 });
+  const rule = config.rules?.find((item) => item.enabled && item.triggers.some((t) => t.type === "message"));
+  const first = config.match_cfgs?.[0] ?? rule?.triggers.find((t) => t.type === "message").params;
+  if (!first) {
+    return dialog("模拟消息", hint(kind === "monitor" ? "请先添加一个监控项。"
+      : "没有启用的消息触发器。定时触发器请在表单中预览时间。"));
+  }
+  const scope = rule?.filters;
+  const source = first.chat_id || first.chat_ids?.[0] || scope?.chat_id || scope?.chat_ids?.[0];
+  const from = first.from_user_ids?.[0] ?? scope?.from_user_ids?.[0];
+  const chat = el("input", { required: true, value: source || "", placeholder: "ID 或 @用户名" });
+  const sender = el("input", { value: from || "", placeholder: "ID 或 @用户名" });
+  const replyId = el("input", { type: "number", min: 1, value: first.reply_to_message_id });
   const self = el("input", { type: "checkbox" });
   const reply = el("input", { type: "checkbox" });
   const content = el("textarea", { required: true, rows: 3, autofocus: true });
+  self.checked = from === "me" || from === "self";
+  reply.checked = Boolean(first.reply_to_me);
+  if (["exact", "contains"].includes(first.rule || scope?.text_rule)) {
+    content.value = first.rule_value ?? scope?.text_value ?? "";
+  }
   const list = results();
   const button = submit("测试匹配");
   const form = el("form", { className: "rule-stack" },
@@ -58,7 +72,7 @@ export function simulate(api, kind, config) {
     row(check("我发送的", self), kind === "automation" ? check("回复我的消息", reply) : null),
     kind === "automation" ? field("被回复的消息 ID（可选）", replyId) : null,
     button);
-  const view = dialog("模拟消息", hint("使用当前草稿匹配，不会发送消息、调用 AI 或执行动作。"), form, list);
+  const view = dialog("模拟消息", hint("可以改写下面的示例，测试当前草稿。不会发送消息、调用 AI 或执行动作。"), form, list);
   form.oninput = () => list.replaceChildren();
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -71,7 +85,8 @@ export function simulate(api, kind, config) {
       const data = await api("/api/v1/rules/" + kind + "/preview", { method: "POST", body });
       list.replaceChildren(...data.map((item) => {
         if (kind === "automation") return el("div", { className: "result-row" },
-          el("strong", {}, item.rule + " · " + item.trigger), hint(item.handlers.join(" → ") || "无动作"));
+          el("strong", {}, "命中规则 " + item.rule + " · " + item.trigger),
+          hint(item.handlers.map((key) => actions[key] || key).join(" → ") || "无动作"));
         const extra = [...item.external, item.server_chan && "Server 酱"].filter(Boolean);
         return el("div", { className: "result-row" }, el("strong", {}, "监控项 " + item.rule + " · " + item.target),
           el("span", {}, item.ai ? "AI 生成回复" : item.reply || "不回复文本"),

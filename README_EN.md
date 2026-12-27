@@ -319,10 +319,11 @@ to revisit previous views.
 
 ##### Rules
 
-Choose Monitor to configure chat and sender filters, matching, templates,
-AI replies, forwarding and notifications. Choose Automation to enable individual rules,
-combine message, timer or startup triggers and arrange handlers. Simulate a message
-against the current draft without invoking handlers, sending messages or calling AI.
+Monitor includes examples for keyword replies, AI answers and notifications.
+Automation includes weekday reminders, keyword forwarding and startup messages.
+Adjust chat and sender filters and arrange actions in the form. The preview updates
+as you edit. Change the prefilled sample message to test the draft without invoking
+handlers, sending messages or calling AI.
 The trigger view shows the latest outcome, count and schedule. Automation reads
 `config.json`, `config.yaml`, then `config.yml` in that order. Saving preserves the
 existing file type. Use YAML source mode to preserve comments. The first Telegram
