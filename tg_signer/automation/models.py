@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from pyrogram.types import Message
 
+from tg_signer.config import TimerTriggerParams
+from tg_signer.services import atomic_json_write
+
 if TYPE_CHECKING:
     from tg_signer.core import Client
 
@@ -60,6 +63,24 @@ class RuleStateStore:
         self._dirty = False
         self.load()
 
+    @property
+    def user_id(self) -> int | None:
+        return self._data.get("user_id")
+
+    @classmethod
+    def for_user(
+        cls, directory: Path, user_id: int, logger: logging.Logger
+    ) -> "RuleStateStore":
+        # 原有单账户沿用 state.json。登录后再读一次，避免并发启动时都认领旧状态。
+        own_file = directory / f"state.{user_id}.json"
+        store = cls(own_file if own_file.exists() else directory / "state.json", logger)
+        if store.user_id not in (None, user_id):
+            store = cls(own_file, logger)
+        if store.user_id is None:
+            store._data["user_id"] = user_id
+            store.save(force=True)
+        return store
+
     def load(self) -> None:
         if not self.path.is_file():
             self.logger.debug(f"状态文件不存在，使用空状态: {self.path}")
@@ -77,9 +98,7 @@ class RuleStateStore:
         if not self._dirty and not force:
             self.logger.debug("状态未变化，跳过写入: %s", self.path)
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as fp:
-            json.dump(self._data, fp, ensure_ascii=False, indent=2)
+        atomic_json_write(self.path, self._data)
         self._dirty = False
         self.logger.debug("状态文件写入完成: %s", self.path)
 
@@ -110,6 +129,18 @@ class RuleStateStore:
             return datetime.fromisoformat(raw)
         except ValueError:
             return None
+
+    def sync_schedule(
+        self, rule_id: str, trigger_id: str, params: TimerTriggerParams
+    ) -> None:
+        """修改定时参数后重新计算。只改动作时保留 schedule_next 写入的时间。"""
+        state = self.get_trigger_state(rule_id, trigger_id)
+        schedule = [params.cron, params.interval_seconds, params.random_seconds]
+        if state.get("schedule") != schedule:
+            if "schedule" in state:
+                state.pop("next_run_at", None)
+            state["schedule"] = schedule
+            self._dirty = True
 
     def set_trigger_next_run(
         self, rule_id: str, trigger_id: str, dt: Optional[datetime]

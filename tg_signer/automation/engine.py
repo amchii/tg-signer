@@ -50,7 +50,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.state = RuleStateStore(self.state_file, logger)
+        self._state: RuleStateStore | None = None
         self._tick_seconds = 1.0
         # 按 chat_id -> message_id 缓存最近消息，供后续 wait_for/复杂 handler 复用。
         self._message_cache: dict[int, OrderedDict[int, Message]] = defaultdict(
@@ -62,8 +62,14 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         return {}
 
     @property
+    def state(self) -> RuleStateStore:
+        if self._state is None:
+            self._state = RuleStateStore(self.task_dir / "state.json", logger)
+        return self._state
+
+    @property
     def state_file(self) -> Path:
-        return self.task_dir / "state.json"
+        return self.state.path
 
     @property
     def handlers_dir(self) -> Path:
@@ -153,6 +159,16 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             if cfg.requires_ai:
                 self.ensure_ai_cfg()
 
+            self._state = RuleStateStore.for_user(self.task_dir, self.user.id, logger)
+            for rule in cfg.rules:
+                for index, trigger in enumerate(rule.triggers):
+                    if trigger.type == "timer":
+                        self.state.sync_schedule(
+                            rule.id,
+                            self.trigger_id(rule, trigger, index),
+                            trigger.params,
+                        )
+            self.state.save()
             register_builtin_handlers()
             load_plugins(self.handlers_dir, logger)
             self.log(

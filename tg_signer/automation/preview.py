@@ -75,7 +75,12 @@ def preview_matches(
 
 def trigger_status(config: AutomationConfig, directory: Path) -> list[dict]:
     """仅展示触发统计，避免将持久化变量中的消息和敏感值传给前端。"""
-    store = RuleStateStore(directory / "state.json", logging.getLogger("tg-signer"))
+    paths = [directory / "state.json", *sorted(directory.glob("state.*.json"))]
+    stores = [RuleStateStore(path, logging.getLogger("tg-signer")) for path in paths]
+    return [result for store in stores for result in _trigger_rows(config, store)]
+
+
+def _trigger_rows(config: AutomationConfig, store: RuleStateStore):
     results = []
     for rule in config.rules:
         for index, trigger in enumerate(rule.triggers):
@@ -83,6 +88,7 @@ def trigger_status(config: AutomationConfig, directory: Path) -> list[dict]:
             data = store.get_trigger_state(rule.id, key)
             results.append(
                 {
+                    "user_id": store.user_id,
                     "rule": rule.id,
                     "trigger": key,
                     "type": trigger.type,

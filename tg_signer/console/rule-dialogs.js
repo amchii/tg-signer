@@ -100,7 +100,7 @@ export function showTriggers(api, path) {
       list.replaceChildren(...data.map((item) =>
         el("div", { className: "result-row" },
           el("strong", {}, item.rule + " · " + item.trigger + " · " + types[item.type] + (item.enabled ? "" : "（已停用）")),
-          hint([item.count + " 次", "上次 " + formatTime(item.last_run_at), outcomes[item.outcome],
+          hint([item.user_id && "用户 " + item.user_id, item.count + " 次", "上次 " + formatTime(item.last_run_at), outcomes[item.outcome],
             item.enabled && item.next_run_at && "计划 " + formatTime(item.next_run_at)].filter(Boolean).join(" · ")))));
       if (!data.length) list.textContent = "暂无触发器";
     } catch (error) {

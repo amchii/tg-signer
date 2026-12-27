@@ -54,12 +54,15 @@
 
 ### 3.3 状态存储模型
 
-状态文件路径：`<workdir>/automations/<task>/state.json`。
+状态目录为 `<workdir>/automations/<task>/`。首次运行该配置的 Telegram 用户沿用
+`state.json`，其他用户独立使用 `state.<user_id>.json`。旧文件没有归属时，在首次成功登录并
+加载配置后写入用户 ID。这样同一套配置可独立调度不同用户的任务。
 
 结构示例：
 
 ```json
 {
+  "user_id": 123456,
   "rules": {
     "cooldown_rule": {
       "vars": {
@@ -69,7 +72,10 @@
       "triggers": {
         "timer1": {
           "next_run_at": "2026-03-02T18:00:00+08:00",
-          "last_run_at": "2026-03-02T17:55:00+08:00"
+          "last_run_at": "2026-03-02T17:55:00+08:00",
+          "count": 1,
+          "outcome": "completed",
+          "schedule": [null, 300, 0]
         }
       }
     }
@@ -80,7 +86,8 @@
 `RuleStateStore` 约束：
 
 - 以 `rules.<rule_id>.vars` 持久化规则变量。
-- 以 `rules.<rule_id>.triggers.<trigger_id>` 持久化定时元数据。
+- 以 `rules.<rule_id>.triggers.<trigger_id>` 持久化计划时间和触发统计。消息、启动和定时事件都会更新触发次数、上次触发时间和动作链结果。
+- 启动时比较 Cron、间隔和随机延迟。时间参数变化时重新计算下次执行时间，只修改动作时保留 `schedule_next` 指定的时间。
 - 采用 `_dirty` 标记减少无效 IO（无变更时跳过写盘）。
 
 ## 4. 运行时流程
@@ -115,7 +122,7 @@ CLI 入口：`tg-signer automation run <task_name>`，最终调用 `UserAutomati
 `timer_loop` 每 `tick`（默认 1 秒）轮询：
 
 1. 遍历启用规则中的 timer 触发器。
-2. 从 `state.json` 读取 `next_run_at`。
+2. 从当前用户的状态读取 `next_run_at`。
 3. 若无 `next_run_at`：
    - 根据 `cron` 或 `interval_seconds` 计算并写入。
 4. 若 `now >= next_run_at`：
