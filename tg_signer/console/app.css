@@ -1816,3 +1816,16 @@ input[type=checkbox] { accent-color: var(--green); }
 @media (min-width: 991px) {
   .config-sidebar { position: sticky; top: 18px; }
 }
+
+.content-panel { min-width: 0; padding: 22px; }
+.tools-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+#tool-result { max-height: 68vh; overflow-y: auto; }
+#tool-result a { color: var(--green); }
+#tools-tabs a { white-space: nowrap; }
+@media (max-width: 1050px) {
+  .tools-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  .content-panel { padding: 14px; }
+  #tools-tabs a { padding-inline: 9px; }
+}

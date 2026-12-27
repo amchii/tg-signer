@@ -1205,8 +1205,8 @@ class BaseUserWorker(Generic[ConfigT]):
     async def list_members(
         self, chat_id: Union[int, str], query: str = "", admin=False, limit=10
     ):
-        users = []
-        async with self.client_session():
+        async def collect():
+            users = []
             async for member in self.search_members(chat_id, query, admin, limit):
                 user = User(
                     id=member.user.id,
@@ -1216,8 +1216,12 @@ class BaseUserWorker(Generic[ConfigT]):
                     is_bot=member.user.is_bot,
                 )
                 users.append(user)
-                print_to_user(user)
-        return users
+                if self.interactive:
+                    print_to_user(user)
+            return users
+
+        async with self.client_session():
+            return await self._call_telegram_api("channels.GetParticipants", collect)
 
     async def get_forum_topics(self, chat_id: Union[int, str], limit: int = 20):
         topics = []
@@ -2068,7 +2072,10 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     ),
                 )
                 await asyncio.sleep(0.1)
-                print_to_user(f"已配置次数：{n + 1}")
+                if self.interactive:
+                    print_to_user(f"已配置次数：{n + 1}")
+                elif next_times > 1:
+                    self.log_progress(f"定时消息已创建 {n + 1}/{next_times}")
         self.log_progress(f"已配置定时发送消息，次数{next_times}")
         return results
 

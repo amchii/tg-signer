@@ -1001,3 +1001,59 @@ def test_cli_folder_cache_shared_with_console(settings, telegram_server):
         cached = client.get("/api/v1/folders").json()
         assert cached["updated_at"] and not cached["folders"]
         assert len(telegram_server.queries) == count
+
+
+def test_console_message_actions(settings, telegram_server):
+    server = telegram_server
+    server.responses[raw.functions.messages.SendMedia] = server.updates(
+        server.message(media=raw.types.MessageMediaDice(value=4, emoticon="🎲"))
+    )
+    server.responses[raw.functions.channels.GetParticipants] = (
+        raw.types.channels.ChannelParticipants(
+            count=1,
+            participants=[raw.types.ChannelParticipant(user_id=server.me.id, date=0)],
+            users=[server.me],
+            chats=[server.channel],
+        )
+    )
+    server.responses[raw.functions.messages.GetScheduledHistory] = (
+        raw.types.messages.Messages(
+            messages=[server.message(text="scheduled")],
+            topics=[],
+            chats=[server.channel],
+            users=[server.me],
+        )
+    )
+    target = {"chat_id": CHAT, "message_thread_id": 7}
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        path = "/api/v1/actions/"
+        bad = client.post(
+            path + "schedule-messages",
+            json={**target, "text": "abc", "crontab": "invalid"},
+        )
+        assert bad.status_code == 422 and not server.started
+        assert (
+            client.post(path + "send-text", json={**target, "text": "abc"}).json()[
+                "message"
+            ]["text"]
+            == "abc"
+        )
+        assert (
+            client.post(path + "send-dice", json=target).json()["message"]["dice"][
+                "value"
+            ]
+            == 4
+        )
+        members = client.get(path + "members", params={"chat_id": CHAT, "limit": 1})
+        assert members.json()["members"][0]["id"] == server.me.id
+        scheduled = client.get(path + "scheduled-messages", params={"chat_id": CHAT})
+        assert scheduled.json()["messages"][0]["text"] == "scheduled"
+        server.responses[raw.functions.channels.GetParticipants] = (
+            errors.ChatAdminRequired()
+        )
+        assert (
+            client.get(
+                path + "members", params={"chat_id": CHAT, "admin": True}
+            ).status_code
+            == 502
+        )

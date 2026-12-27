@@ -218,9 +218,9 @@ def _require_mutable_account(request: Request):
         raise ApiError(409, "fixed_account", "服务已绑定固定会话，无法更改账户")
 
 
-async def _account_operation(request: Request, operation):
+async def _account_operation(request: Request, operation, *, wait: int = 0):
     try:
-        return await _with_timeout(operation, _settings(request).request_timeout)
+        return await _with_timeout(operation, _settings(request).request_timeout + wait)
     except errors.FloodWait as exc:
         raise ApiError(429, "flood_wait", f"请在 {exc.value} 秒后重试") from exc
     except errors.PhoneNumberInvalid as exc:
@@ -231,7 +231,7 @@ async def _account_operation(request: Request, operation):
         raise ApiError(409, "login_required", "会话已失效，请重新登录") from exc
     except (errors.RPCError, OSError) as exc:
         raise ApiError(
-            502, "account_error", "Telegram 账户操作失败，请稍后重试"
+            502, "account_error", "Telegram 操作失败，请检查对话、访问权限或网络"
         ) from exc
 
 
@@ -605,14 +605,15 @@ async def schedule_preview(expression: str, daily: bool = False):
 @api_router.post("/actions/send-text")
 async def send_text(payload: SendTextRequest, request: Request):
     worker = _signer(request, payload.account)
-    message = await _with_timeout(
+    message = await _account_operation(
+        request,
         worker.send_text(
             payload.chat_id,
             payload.text,
             payload.delete_after,
             message_thread_id=payload.message_thread_id,
         ),
-        _settings(request).request_timeout,
+        wait=payload.delete_after or 0,
     )
     return {"message": _jsonable(message)}
 
@@ -620,14 +621,15 @@ async def send_text(payload: SendTextRequest, request: Request):
 @api_router.post("/actions/send-dice")
 async def send_dice(payload: SendDiceRequest, request: Request):
     worker = _signer(request, payload.account)
-    message = await _with_timeout(
+    message = await _account_operation(
+        request,
         worker.send_dice_cli(
             payload.chat_id,
             payload.emoji,
             payload.delete_after,
             message_thread_id=payload.message_thread_id,
         ),
-        _settings(request).request_timeout,
+        wait=payload.delete_after or 0,
     )
     return {"message": _jsonable(message)}
 
@@ -656,14 +658,14 @@ async def members(
     limit: int = Query(default=10, ge=1, le=200),
 ):
     worker = _signer(request, account)
-    result = await _with_timeout(
+    result = await _account_operation(
+        request,
         worker.list_members(
             _chat_id(chat_id),
             query,
             admin=admin,
             limit=limit,
         ),
-        _settings(request).request_timeout,
     )
     return {"members": _jsonable(result)}
 
@@ -671,6 +673,12 @@ async def members(
 @api_router.post("/actions/schedule-messages")
 async def schedule_messages(payload: ScheduleMessagesRequest, request: Request):
     settings = _settings(request)
+    try:
+        preview_schedule(payload.crontab)
+    except (ValueError, KeyError, OverflowError) as exc:
+        raise ApiError(
+            422, "invalid_schedule", "无法计算定时消息发送时间，请检查 Cron 表达式"
+        ) from exc
     if payload.next_times > settings.sync_schedule_limit:
         try:
             task = await _manager(request).start(
@@ -693,7 +701,8 @@ async def schedule_messages(payload: ScheduleMessagesRequest, request: Request):
             media_type="application/json",
         )
     worker = _signer(request, payload.account)
-    result = await _with_timeout(
+    result = await _account_operation(
+        request,
         worker.schedule_messages(
             payload.chat_id,
             payload.text,
@@ -702,7 +711,6 @@ async def schedule_messages(payload: ScheduleMessagesRequest, request: Request):
             payload.random_seconds,
             message_thread_id=payload.message_thread_id,
         ),
-        settings.request_timeout,
     )
     return {"scheduled": result}
 
@@ -714,8 +722,8 @@ async def scheduled_messages(
     account: str | None = None,
 ):
     worker = _signer(request, account)
-    result = await _with_timeout(
+    result = await _account_operation(
+        request,
         worker.get_schedule_messages(_chat_id(chat_id)),
-        _settings(request).request_timeout,
     )
     return {"messages": _jsonable(result)}

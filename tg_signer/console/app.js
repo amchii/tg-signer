@@ -1,4 +1,5 @@
 import { $, $$, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
+import { createTools } from "./tools.js";
 import { createConfigs } from "./configs.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
 
@@ -17,6 +18,7 @@ const PAGE_META = {
   tasks: ["任务", "TASKS"],
   accounts: ["账户", "ACCOUNTS"],
   configs: ["配置", "CONFIGS"],
+  tools: ["消息工具", "TOOLS"],
   activity: ["运行信息", "RUNTIME"],
 };
 let dialogRequest = 0;
@@ -521,6 +523,7 @@ async function refreshPage() {
     if (state.page === "accounts") await refreshAccounts();
     if (state.page === "configs") await configs.refresh(state.configKind);
     if (state.page === "activity") await refreshActivity();
+    if (state.page === "tools") await tools.refresh(currentHash.split("/")[2]);
     setUpdated();
   } catch (error) {
     toast(errorMessage(error), true);
@@ -546,6 +549,7 @@ async function followAddress(initial = false) {
       history.go(historyIndex - index);
       return;
     }
+    if (state.page === "tools") tools.leave();
     if (state.page === "configs") configs.leave();
     dialogRequest++;
     $$("dialog[open]").forEach((dialog) => dialog.close());
@@ -834,6 +838,7 @@ function populateAccounts(select, { accounts, fixed, default_account: defaultAcc
 
 const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
 
+const tools = createTools({ api, toast, populateAccounts, pickChat, openTaskLog });
 const configs = createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs });
 
 async function loadAccounts(discovery, request) {
@@ -968,6 +973,7 @@ function bindEvents() {
   });
   $("#change-token").addEventListener("click", () => {
     if (state.page === "configs" && !configs.confirmDiscard()) return;
+    if (state.page === "tools") tools.leave();
     if (state.page === "configs") configs.leave();
     clearSavedToken();
     state.token = "";
