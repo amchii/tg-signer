@@ -160,6 +160,8 @@ def test_upgrades_v1_and_accumulates_stats_separately(tmp_path):
             "succeeded": 1,
         }
     ]
+    assert store.daily_stats("2026-01-01") == []
+    assert store.daily_stats("2026-01-02") == store.daily_stats()
     assert store.load_records("old", "42") == {"2026-01-01": "old"}
     store.upsert_record("old", "42", "2026-01-02", "second")
     store.upsert_record("old", "43", "2026-01-01", "other")

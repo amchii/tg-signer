@@ -129,10 +129,13 @@ class SignRecordStore:
                 (task_name, user_id, sign_date, attempted, succeeded),
             )
 
-    def daily_stats(self) -> list[dict]:
+    def daily_stats(self, day: str | None = None) -> list[dict]:
+        query = "SELECT task_name AS task, user_id, sign_date AS date, attempted, succeeded FROM sign_stats"
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT task_name AS task, user_id, sign_date AS date, attempted, succeeded FROM sign_stats"
+            rows = (
+                conn.execute(query + " WHERE sign_date=?", (day,))
+                if day
+                else conn.execute(query)
             )
             return [dict(row) for row in rows]
 

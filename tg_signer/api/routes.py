@@ -487,9 +487,10 @@ async def remove_user_cache(user_id: str, request: Request):
 
 
 @api_router.get("/sign-records/stats")
-async def sign_stats(request: Request):
+async def sign_stats(request: Request, today_only: bool = False):
     store = SignRecordStore(_settings(request).workdir)
-    return {"today": get_now().date(), "days": store.daily_stats()}
+    today = get_now().date().isoformat()
+    return {"today": today, "days": store.daily_stats(today if today_only else None)}
 
 
 @api_router.post("/sign-records/migrate")

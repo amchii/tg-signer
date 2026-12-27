@@ -88,9 +88,10 @@
           </a>
           <div class="hero-panel">
             <div>
-              <p class="eyebrow eyebrow-light">IN-PROCESS AUTOMATION</p>
-              <h2>任务都在这里，<br>服务状态一眼可见。</h2>
-              <p>控制一次性与持久任务，查看配置、记录与任务日志。</p>
+              <p class="eyebrow eyebrow-light" id="overview-day">今日签到</p>
+              <h2 id="overview-outcome">正在读取签到统计…</h2>
+              <p id="overview-next"></p>
+              <a href="#/activity" class="hero-link">查看签到日历 →</a>
             </div>
             <div class="hero-meta">
               <span>SERVER VERSION</span>
@@ -99,26 +100,26 @@
           </div>
 
           <div class="metric-grid">
-            <article class="metric-card metric-accent">
+            <a href="#/tasks/active" class="metric-card metric-accent">
               <span class="metric-label">正在运行</span>
               <strong id="metric-running">—</strong>
-              <small>含启动中与停止中任务</small>
-            </article>
-            <article class="metric-card">
+              <small id="metric-paused">含启动中与停止中任务</small>
+            </a>
+            <a href="#/tasks/failed" class="metric-card">
               <span class="metric-label">最近失败</span>
               <strong id="metric-failed">—</strong>
-              <small>历史记录中的失败任务</small>
-            </article>
-            <article class="metric-card">
+              <small>已保留的失败任务</small>
+            </a>
+            <a href="#/configs" class="metric-card">
               <span class="metric-label">可用配置</span>
               <strong id="metric-configs">—</strong>
               <small>签到、监控与自动化配置</small>
-            </article>
-            <article class="metric-card">
+            </a>
+            <a href="#/activity/users" class="metric-card">
               <span class="metric-label">缓存用户</span>
               <strong id="metric-users">—</strong>
               <small>本地 Telegram 用户缓存</small>
-            </article>
+            </a>
           </div>
 
           <div class="content-grid">

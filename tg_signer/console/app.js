@@ -4,7 +4,6 @@ import { createSettings } from "./settings.js";
 import { createTools } from "./tools.js";
 import { createConfigs } from "./configs.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
-
 import { createTaskTable, active as ACTIVE_STATUSES } from "./tasks.js";
 
 const STATUS_LABELS = {
@@ -207,6 +206,12 @@ function taskIdentity(task) {
 function updateTaskMetrics() {
   const active = state.tasks.filter((task) => ACTIVE_STATUSES.has(task.status)).length;
   const failed = state.tasks.filter((task) => task.status === "failed").length;
+  const paused = state.tasks.filter((task) => task.status === "paused").length;
+  $("#metric-paused").textContent = paused ? "另有 " + paused + " 个任务已暂停" : "含启动中与停止中任务";
+  const next = state.tasks.filter((task) => task.next_run_at).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
+  $("#overview-next").textContent = next
+    ? "下次执行 · " + formatTime(next.next_run_at) + " · " + next.account + " / " + next.task_name
+    : "暂无已排期的签到或自动化任务";
   $("#metric-running").textContent = String(active);
   $("#metric-failed").textContent = String(failed);
   $("#nav-task-count").textContent = String(active);
@@ -221,7 +226,7 @@ function renderRecentTasks() {
         "div",
         { className: "empty-state" },
         element("strong", {}, "暂无任务"),
-        element("span", {}, "从右侧快捷操作启动第一个任务。"),
+        element("span", {}, "点击「启动任务」开始运行。"),
       ),
     ]);
     return;
@@ -242,7 +247,17 @@ const renderTaskTable = createTaskTable({
 });
 
 async function loadTasks(render = true) {
-  state.tasks = await api("/api/v1/tasks");
+  const [tasks, stats] = await Promise.all([api("/api/v1/tasks"),
+    state.page === "overview" ? api("/api/v1/sign-records/stats?today_only=true") : null]);
+  state.tasks = tasks;
+  if (stats) {
+    const attempted = stats.days.reduce((sum, item) => sum + item.attempted, 0);
+    const succeeded = stats.days.reduce((sum, item) => sum + item.succeeded, 0);
+    $("#overview-day").textContent = "今日签到  /  " + stats.today;
+    $("#overview-outcome").textContent = attempted
+      ? "成功 " + succeeded + " 次，失败 " + (attempted - succeeded) + " 次"
+      : "今天还没有签到统计";
+  }
   updateTaskMetrics();
   if (render) {
     renderRecentTasks();
@@ -936,18 +951,25 @@ async function bootstrap() {
     showAuth();
   }
 
-  window.setInterval(async () => {
-    if (!state.authenticated || document.hidden) return;
-    const shouldPollTasks = ["overview", "tasks"].includes(state.page)
-      && state.tasks.some((task) => ACTIVE_STATUSES.has(task.status));
-    if (shouldPollTasks) {
-      try {
-        await loadTasks(false);
-        setUpdated();
-      } catch {
-        // 交互式刷新会显示错误；后台轮询保持静默。
-      }
+  // 空闲时仍需发现 CLI 或另一个浏览器启动的任务。
+  let polling = false;
+  let lastPoll = Date.now();
+  async function pollTasks() {
+    if (polling || !state.authenticated || document.hidden || !["overview", "tasks"].includes(state.page)) return;
+    polling = true;
+    lastPoll = Date.now();
+    try {
+      await loadTasks(false);
+      setUpdated();
+    } catch {
+      // 交互式刷新会显示错误；后台轮询保持静默。
+    } finally {
+      polling = false;
     }
+  }
+  document.addEventListener("visibilitychange", pollTasks);
+  window.setInterval(() => {
+    if (state.tasks.some((task) => ACTIVE_STATUSES.has(task.status)) || Date.now() - lastPoll >= 10000) pollTasks();
   }, 2500);
 
   window.setInterval(() => {
