@@ -164,21 +164,39 @@
             <div class="segmented" id="task-filter" aria-label="任务状态筛选">
               <a class="is-active" href="#/tasks">全部</a>
               <a href="#/tasks/active">运行中</a>
+              <a href="#/tasks/paused">暂停</a>
               <a href="#/tasks/failed">失败</a>
               <a href="#/tasks/finished">已结束</a>
             </div>
             <p class="toolbar-note">点击任务查看日志 · 保留最近 200 条已结束记录 · 服务重启时自动恢复运行中的持久任务</p>
           </div>
           <article class="panel table-panel">
+            <div class="task-search">
+              <div class="field"><input type="search" id="task-search" placeholder="搜索配置名称或任务 ID" aria-label="搜索任务"></div>
+              <div class="field"><select id="task-type-filter" aria-label="任务类型筛选">
+                <option value="">全部类型</option><option value="signer">签到</option><option value="monitor">监控</option><option value="automation">自动化</option>
+              </select></div>
+              <div class="field"><select id="task-account-filter" aria-label="账户筛选"><option value="">全部账户</option></select></div>
+              <button class="text-button" type="button" id="task-reset">清除筛选</button>
+            </div>
+            <div class="control-row task-batch" id="task-batch" hidden>
+              <strong id="task-selected"></strong>
+              <button type="button" class="text-button" data-control="pause">暂停</button>
+              <button type="button" class="text-button" data-control="resume">恢复</button>
+              <button type="button" class="text-button" data-control="restart">重新启动</button>
+              <button type="button" class="text-button" data-control="stop">停止</button>
+              <button type="button" class="text-button" id="task-unselect">取消选择</button>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
+                    <th><input type="checkbox" id="task-select-all" aria-label="全选当前结果"></th>
                     <th>任务</th>
                     <th>类型</th>
                     <th>账户</th>
                     <th>状态</th>
-                    <th>开始时间</th>
+                    <th>开始 / 下次执行</th>
                     <th><span class="sr-only">操作</span></th>
                   </tr>
                 </thead>
@@ -572,8 +590,18 @@
             <datalist id="task-name-options"></datalist>
             <small id="task-name-help">从已有配置中选择或输入名称。</small>
           </div>
-          <div class="field-row">
+          <label class="checkbox" id="task-multi-toggle" hidden><input type="checkbox" id="task-multi">多账户批量运行</label>
+          <div class="rule-stack" id="task-multi-panel" hidden>
+            <div class="control-row"><strong>选择账户</strong><button class="text-button" id="task-all-accounts" type="button">全选</button></div>
+            <div class="control-row" id="task-accounts"></div>
             <div class="field">
+              <label for="task-common-folder">各账户同名 Folder（可选）</label>
+              <input id="task-common-folder" placeholder="留空则扫描最近对话">
+              <small>同一配置按账户分别运行，自动化配置共用规则状态。</small>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field" id="task-single">
               <label for="task-account">账户</label>
               <select id="task-account" required aria-describedby="account-help"></select>
               <small id="account-help" role="status"></small>
@@ -583,7 +611,7 @@
               <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
             </div>
           </div>
-          <div class="field">
+          <div class="field" id="task-single-folder">
             <label for="task-folder">Folder（可选）</label>
             <div class="folder-controls">
               <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>

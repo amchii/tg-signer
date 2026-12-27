@@ -257,7 +257,18 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     const { name, body, path } = validatedDraft();
     if (!selected && entries.some((entry) => entry.name === name)
         && !confirm("已存在配置 " + name + "，确定覆盖吗？")) return;
-    const entry = await api(path, { method: "PUT", body });
+    const tasks = await api("/api/v1/tasks");
+    if (id !== request) return;
+    const active = tasks.filter((task) => task.kind === kind && task.task_name === name
+      && ["running", "starting", "stopping"].includes(task.status));
+    if (active.some((task) => task.mode === "one_shot" || task.status === "stopping")) {
+      throw new Error("请等待一次性任务或停止中的任务结束后再保存");
+    }
+    if (active.length) {
+      const warning = kind === "automation" ? "启动触发器将再次执行。" : "";
+      if (!confirm("配置正在使用。保存并重启 " + active.length + " 个运行中持久任务？已暂停的任务将保持暂停。" + warning)) return;
+    }
+    const entry = await api(path + (active.length ? "?restart=true" : ""), { method: "PUT", body });
     if (id !== request) return;
     const list = await loadConfigNames(kind);
     if (id !== request) return;

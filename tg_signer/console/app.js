@@ -1,13 +1,15 @@
-import { $, $$, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
+import { $, $$, check, dialog, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
 import { createSettings } from "./settings.js";
 import { createTools } from "./tools.js";
 import { createConfigs } from "./configs.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
 
-const ACTIVE_STATUSES = new Set(["starting", "running", "stopping"]);
+import { createTaskTable, active as ACTIVE_STATUSES } from "./tasks.js";
+
 const STATUS_LABELS = {
   starting: "启动中",
   running: "运行中",
+  paused: "已暂停",
   stopping: "停止中",
   completed: "已完成",
   partial: "部分成功",
@@ -236,71 +238,9 @@ function renderRecentTasks() {
   replaceChildren(container, [element("div", { className: "task-list" }, rows)]);
 }
 
-function filteredTasks() {
-  if (state.taskFilter === "active") {
-    return state.tasks.filter((task) => ACTIVE_STATUSES.has(task.status));
-  }
-  if (state.taskFilter === "failed") {
-    return state.tasks.filter((task) => task.status === "failed");
-  }
-  if (state.taskFilter === "finished") {
-    return state.tasks.filter((task) => !ACTIVE_STATUSES.has(task.status));
-  }
-  return state.tasks;
-}
-
-function renderTaskTable() {
-  const tasks = filteredTasks();
-  const rows = tasks.map((task) => {
-    const nameCell = element("td", {}, taskIdentity(task));
-    if (task.result?.failed_chats?.length) {
-      nameCell.append(element("span", { className: "failed-chats" },
-        `失败聊天 ${task.result.failed_chats.join("、")}`));
-    }
-    if (task.error) {
-      nameCell.append(element("span", { className: "error-detail", title: task.error }, task.error));
-    }
-    const actionCell = element("td");
-    if (ACTIVE_STATUSES.has(task.status)) {
-      actionCell.append(
-        element(
-          "button",
-          {
-            className: "table-action",
-            type: "button",
-            onClick: (event) => {
-              event.stopPropagation();
-              stopTask(task);
-            },
-          },
-          task.status === "stopping" ? "停止中" : "停止",
-        ),
-      );
-    } else if (task.mode === "persistent") {
-      actionCell.append(element("button", {
-        className: "table-action restart-task",
-        type: "button",
-        onClick: (event) => {
-          event.stopPropagation();
-          openTaskDialog(false, task.task_name, task);
-        },
-      }, "重新启动"));
-    }
-    return element(
-      "tr",
-      { onClick: () => openTaskLog(task) },
-      nameCell,
-      element("td", {}, `${task.kind} / ${task.mode === "one_shot" ? "一次性" : "持久"}`),
-      element("td", {}, task.account),
-      element("td", {}, statusBadge(task)),
-      element("td", {}, formatTime(task.started_at)),
-      actionCell,
-    );
-  });
-  replaceChildren($("#task-table-body"), rows);
-  $("#tasks-empty").hidden = tasks.length !== 0;
-  $(".table-wrap", $("#page-tasks")).hidden = tasks.length === 0;
-}
+const renderTaskTable = createTaskTable({
+  api, toast, state, loadTasks, taskIdentity, statusBadge, openTaskLog, openTaskDialog,
+});
 
 async function loadTasks(render = true) {
   state.tasks = await api("/api/v1/tasks");
@@ -443,6 +383,7 @@ function renderTaskLogInfo(task) {
   $("#task-log-info").textContent = [
     task.account, task.kind, task.mode === "one_shot" ? "一次性" : "持久",
     task.id.slice(0, 10), `${formatTime(task.started_at)} 开始`,
+    ...(task.next_run_at ? ["下次执行 " + formatTime(task.next_run_at)] : []),
     ...(task.finished_at ? [`${formatTime(task.finished_at)} 结束`] : []),
   ].join(" · ");
   $("#task-log-auto").disabled = !ACTIVE_STATUSES.has(task.status);
@@ -639,6 +580,12 @@ const recentOption = () => element("option", { value: "" }, "扫描最近对话"
 
 function syncDialogCount() {
   const folder = $("#task-folder");
+  const multi = $("#task-multi").checked;
+  if (multi) {
+    folder.setCustomValidity("");
+    $("#task-dialog-count").disabled = Boolean($("#task-common-folder").value.trim());
+    return;
+  }
   const invalid = folder.value === "unavailable";
   folder.setCustomValidity(invalid ? "请重新选择 Folder，或明确选择扫描最近对话。" : "");
   $("#task-dialog-count").disabled = Boolean(folder.value);
@@ -854,9 +801,23 @@ const settings = createSettings({ api, toast, updateToken(token) {
 const tools = createTools({ api, toast, populateAccounts, pickChat, openTaskLog });
 const configs = createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs });
 
+function toggleMulti() {
+  const multi = $("#task-multi").checked;
+  $("#task-multi-panel").hidden = !multi;
+  $("#task-single").hidden = $("#task-single-folder").hidden = multi;
+  $("#task-account").required = !multi;
+  if (multi && !$("#task-accounts :checked")) {
+    for (const input of $$("#task-accounts input")) input.checked = input.value === $("#task-account").value;
+  }
+  syncDialogCount();
+}
+
 async function loadAccounts(discovery, request) {
   const select = $("#task-account");
   select.disabled = true;
+  $("#task-multi-toggle").hidden = true;
+  $("#task-accounts").replaceChildren();
+  toggleMulti();
   replaceChildren(select, [element("option", { value: "" }, "正在读取账户…")]);
   $("#account-help").textContent = "";
   loadFolders();
@@ -864,6 +825,9 @@ async function loadAccounts(discovery, request) {
     const data = await api("/api/v1/accounts");
     if (request !== dialogRequest) return;
     populateAccounts(select, data);
+    $("#task-multi-toggle").hidden = data.accounts.length < 2;
+    $("#task-accounts").replaceChildren(...data.accounts.map((name) =>
+      check(name, element("input", { type: "checkbox", value: name }))));
     if (!data.accounts.length) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
     } else if (discovery && data.accounts.includes(discovery.account)) {
@@ -875,6 +839,7 @@ async function loadAccounts(discovery, request) {
         select.value = "";
       }
     }
+    if (!discovery?.account && data.accounts.length === 1) select.value = data.accounts[0];
     await loadFolders(false, select.value === discovery?.account ? discovery.folder : "");
   } catch (error) {
     if (request !== dialogRequest) return;
@@ -888,6 +853,7 @@ async function loadAccounts(discovery, request) {
 async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   const request = ++dialogRequest;
   $("#task-form").reset();
+  $("#task-all-accounts").textContent = "全选";
   $("#task-mode").value = oneShot ? "one_shot" : "persistent";
   $("#task-kind").value = discovery?.kind ?? "signer";
   $("#task-form-error").textContent = "";
@@ -910,15 +876,18 @@ async function submitTask(event) {
     task_name: $("#task-name").value.trim(),
     num_of_dialogs: Number($("#task-dialog-count").value),
   };
-  const account = $("#task-account").value.trim();
-  if (!account) {
-    $("#task-form-error").textContent = "请选择已登录的账户。";
+  const multi = $("#task-multi").checked;
+  const accounts = multi ? $$("#task-accounts input:checked").map((input) => input.value)
+    : [$("#task-account").value].filter(Boolean);
+  const error = $("#task-form-error");
+  error.textContent = "";
+  if (!accounts.length) {
+    error.textContent = "请至少选择一个已登录的账户。";
     return;
   }
-  payload.account = account;
-  const folder = $("#task-folder").value.trim();
-  if (folder && $("#task-folder").disabled) {
-    $("#task-form-error").textContent = "请等待 Folder 刷新完成。";
+  const folder = $(multi ? "#task-common-folder" : "#task-folder").value.trim();
+  if (!multi && folder && $("#task-folder").disabled) {
+    error.textContent = "请等待 Folder 刷新完成。";
     return;
   }
   if (folder) {
@@ -926,34 +895,36 @@ async function submitTask(event) {
     delete payload.num_of_dialogs;
   }
   if (!payload.task_name) {
-    $("#task-form-error").textContent = "请输入配置名称。";
+    error.textContent = "请输入配置名称。";
     return;
   }
   if (mode === "persistent") payload.kind = $("#task-kind").value;
+  if (multi && !confirm("确认用 " + accounts.length + " 个账户" +
+      (mode === "persistent" ? "启动任务" : "立即签到并实际发送消息") + "「" + payload.task_name + "」？")) return;
 
   const submitButton = $("#submit-task");
   submitButton.disabled = true;
+  const request = dialogRequest;
   try {
     const path = mode === "one_shot" ? "/api/v1/actions/run-once" : "/api/v1/tasks";
-    await api(path, { method: "POST", body: payload });
+    const responses = await Promise.allSettled(accounts.map((account) =>
+      api(path, { method: "POST", body: { ...payload, account } })));
+    if (request !== dialogRequest || !state.authenticated) return;
+    const failed = responses.flatMap((item, i) =>
+      item.status === "rejected" ? [accounts[i] + " · " + item.reason.message] : []);
+    if (failed.length === accounts.length) {
+      error.textContent = failed.join("\n");
+      return;
+    }
     $("#task-dialog").close();
-    toast(mode === "one_shot" ? "一次性签到已提交" : "持久任务已启动");
+    if (failed.length) {
+      dialog("部分账户未启动", ...failed.map((message) => element("div", { className: "result-row" }, message)));
+    } else toast((mode === "one_shot" ? "一次性签到已提交" : "持久任务已启动") + " · " + accounts.length + " 个账户");
     await loadTasks();
-  } catch (error) {
-    $("#task-form-error").textContent = errorMessage(error);
+  } catch (problem) {
+    toast(problem.message, true);
   } finally {
     submitButton.disabled = false;
-  }
-}
-
-async function stopTask(task) {
-  if (!window.confirm(`确定停止任务 ${task.task_name}？`)) return;
-  try {
-    await api(`/api/v1/tasks/${encodeURIComponent(task.id)}/stop`, { method: "POST" });
-    toast(`任务 ${task.task_name} 已停止`);
-    await loadTasks();
-  } catch (error) {
-    toast(errorMessage(error), true);
   }
 }
 
@@ -971,6 +942,14 @@ function bindEvents() {
   $("#quick-sign-log").addEventListener("click", () => {
     state.selectedLog = "signer.log";
   });
+  $("#task-multi").onchange = toggleMulti;
+  $("#task-common-folder").oninput = syncDialogCount;
+  $("#task-all-accounts").onclick = () => {
+    const items = $$("#task-accounts input");
+    const checked = items.some((item) => !item.checked);
+    for (const item of items) item.checked = checked;
+    $("#task-all-accounts").textContent = checked ? "取消全选" : "全选";
+  };
   $("#task-account").addEventListener("change", () => loadFolders());
   $("#task-folder").addEventListener("change", syncDialogCount);
   $("#reload-folders").addEventListener("click", () => loadFolders(true));

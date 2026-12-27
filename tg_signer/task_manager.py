@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -522,6 +523,34 @@ class TaskManager:
                 and (include_paused or task.status != "paused")
                 for task in self._tasks.values()
             )
+
+    @asynccontextmanager
+    async def config_update(self, kind: TaskKind, name: str, *, restart: bool):
+        """只恢复本次为保存配置而暂停的 Worker，手动暂停的任务保持暂停。"""
+        tasks = [
+            t
+            for t in await self.list()
+            if t.spec.kind == kind
+            and t.spec.task_name == name
+            and t.active
+            and t.status != "paused"
+        ]
+        if tasks and not restart:
+            raise TaskConflictError("运行中的任务不能修改配置")
+        if any(t.spec.mode != "persistent" or t.status == "stopping" for t in tasks):
+            raise TaskConflictError("请等待一次性任务或停止中的任务结束")
+        paused = []
+        try:
+            for task in tasks:
+                await self.stop(task.id, pause=True)
+                paused.append(task)
+            if await self.has_active_config(kind, name, include_paused=False):
+                raise TaskConflictError("有新任务启动，请重试")
+            yield
+        finally:
+            for task in paused:
+                if task.status == "paused" and not self._shutting_down:
+                    await self.resume(task.id)
 
     async def shutdown(self) -> None:
         async with self._lock:

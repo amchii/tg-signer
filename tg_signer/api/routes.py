@@ -359,12 +359,19 @@ async def put_config(
     name: str,
     request: Request,
     payload: dict[str, Any] | str = Body(),
+    restart: bool = False,
 ):
     manager = _manager(request)
-    if await manager.has_active_config(kind, name.strip(), include_paused=False):
-        raise ApiError(409, "config_in_use", "运行中的任务不能修改配置")
     try:
-        entry = save_config(kind, name, payload, _settings(request).workdir)
+        name = validate_resource_name(name)
+        if restart:
+            validate_config(kind, payload)
+        async with manager.config_update(kind, name, restart=restart):
+            entry = save_config(kind, name, payload, _settings(request).workdir)
+    except TaskConflictError as exc:
+        raise ApiError(409, "config_in_use", str(exc)) from exc
+    except TaskStopTimeoutError as exc:
+        raise ApiError(504, "task_stop_timeout", str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise _service_error(exc)
     return ConfigResponse(

@@ -1153,3 +1153,30 @@ def test_retry_failed_only_original_topic_after_restart(
         )
         assert "目标已变更" in skipped["error"]
         assert visited == [7, 8, 8]
+
+
+def test_update_config_restores_running_only(settings, telegram_server):
+    path = "/api/v1/configs/signer/daily"
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT)
+        task = client.post(
+            "/api/v1/tasks", json={"kind": "signer", "task_name": "daily"}
+        ).json()
+        task_path = "/api/v1/tasks/" + task["id"]
+        original = wait_task(client, task_path, lambda t: t["next_run_at"])
+        cfg = client.get(path).json()["payload"]
+        assert (
+            client.put(
+                path + "?restart=true", json={**cfg, "sign_at": "bad"}
+            ).status_code
+            == 422
+        )
+        assert client.get(task_path).json()["next_run_at"] == original["next_run_at"]
+        cfg["sign_at"] = "*/5 * * * *"
+        assert client.put(path + "?restart=true", json=cfg).status_code == 200
+        resumed = wait_task(client, task_path, lambda t: t["next_run_at"])
+        assert datetime.fromisoformat(resumed["next_run_at"]).minute % 5 == 0
+        assert client.post(task_path + "/pause").json()["status"] == "paused"
+        assert client.put(path + "?restart=true", json=cfg).status_code == 200
+        assert client.get(task_path).json()["status"] == "paused"
+        assert not SESSION_LEASES._states
