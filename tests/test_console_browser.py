@@ -19,7 +19,7 @@ expect = playwright.expect
 
 
 @pytest.fixture
-def console(tmp_path, monkeypatch, telegram_server):
+def console(tmp_path, monkeypatch, telegram_server, request):
     monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     settings = ApiSettings(
@@ -33,7 +33,7 @@ def console(tmp_path, monkeypatch, telegram_server):
         telegram_server.updates(telegram_server.message(text=q.message))
     )
     with TestClient(create_app(settings)) as client:
-        for account in ("alice", "bob"):
+        for account in getattr(request, "param", ("alice", "bob")):
             login = client.post(
                 "/api/v1/accounts/login",
                 headers=AUTH,
@@ -87,6 +87,35 @@ def console(tmp_path, monkeypatch, telegram_server):
                 browser.close()
 
 
+@pytest.mark.parametrize("console", [()], indirect=True)
+def test_first_login_from_draft_and_chat_discovery(console, telegram_server):
+    page = console
+    expect(page.locator("#first-account")).to_be_visible()
+    expect(page.locator("#quick-start")).to_be_hidden()
+    page.click('.setup-options a[href="#/configs"]')
+    page.fill("#config-name", "我的签到")
+    page.click("#add-chat")
+    page.click("#cancel-login")
+    expect(page.locator("#config-name")).to_have_value("我的签到")
+    page.click("#add-chat")
+    page.select_option("#login-method", "session_string")
+    page.fill("#login-value", telegram_server.session_string)
+    page.click("#submit-login")
+    page.select_option("#chat-list", index=0)
+    page.select_option("#chat-topic", "7")
+    page.click("#choose-chat")
+    expect(page.locator("#config-name")).to_have_value("我的签到")
+    expect(page.get_by_label("话题 ID", exact=True)).to_have_value("7")
+    page.once("dialog", lambda d: d.accept())
+    page.click('.nav-item[href="#/overview"]')
+    expect(page.locator("#setup-title")).to_contain_text("你想让账户做什么")
+    expect(page.locator("#first-account")).to_be_hidden()
+    assert not any(
+        isinstance(q, raw.functions.messages.SendMessage)
+        for q in telegram_server.queries
+    )
+
+
 def test_create_check_in_and_read_logs(console, telegram_server):
     page = console
     page.click('.nav-item[href="#/configs"]')
@@ -126,7 +155,7 @@ def test_create_check_in_and_read_logs(console, telegram_server):
 def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     page = console
     page.click('.nav-item[href="#/configs"]')
-    page.click('a[href="#/configs/monitor"]')
+    page.click('#config-kind a[href="#/configs/monitor"]')
     page.get_by_text("＋ 添加监控项", exact=True).click()
     page.fill("#config-name", "watch")
     page.get_by_label("监听对话", exact=True).fill("-1000000000005")
@@ -152,7 +181,7 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     page.click("[data-control=pause]")
     expect(page.locator("#task-table-body .status-paused")).to_have_count(2)
     page.click('.nav-item[href="#/configs"]')
-    page.click('a[href="#/configs/automation"]')
+    page.click('#config-kind a[href="#/configs/automation"]')
     page.set_viewport_size({"width": 375, "height": 812})
     page.get_by_text("＋ 添加规则", exact=True).click()
     page.fill("#config-name", "auto")
@@ -208,7 +237,7 @@ def test_yaml_draft_and_backup(console, tmp_path):
     pytest.importorskip("yaml")
     page = console
     page.click('.nav-item[href="#/configs"]')
-    page.click('a[href="#/configs/automation"]')
+    page.click('#config-kind a[href="#/configs/automation"]')
     expect(page.locator("#yaml-mode")).to_be_visible()
     page.fill("#config-name", "sample")
     page.click("#yaml-mode")

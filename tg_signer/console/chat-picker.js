@@ -124,8 +124,9 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     }).filter(Boolean);
     list.replaceChildren(...items);
     list.selectedIndex = -1;
-    status.textContent = items.length ? `共 ${items.length} 个对话`
-      : chats.length ? "没有匹配的对话" : "暂无对话。请选择最近对话或 Folder 并刷新。";
+    status.textContent = items.length ? `共 ${items.length} 个对话，选中一项后确认。`
+      : chats.length ? "没找到？试试用户名、刷新对话或切换文件夹。"
+        : "没有找到对话。可先在 Telegram 打开目标对话，再点「刷新对话」。";
   }
 
   async function load({ loadFolders = false, refreshFolders = false } = {}) {
@@ -155,13 +156,20 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
           source.value = origin;
         }
       }
-      const result = source.value === "cache"
-        ? (await cachedChats(api, name)).chats
-        : await api("/api/v1/chats/refresh", {
+      if (source.value === "cache") {
+        const cached = await cachedChats(api, name);
+        if (id !== request) return;
+        chats = cached.chats;
+        if (loadFolders && !cached.updated_at) source.value = "";
+      }
+      if (source.value !== "cache") {
+        status.textContent = "正在从 Telegram 读取对话…";
+        const result = await api("/api/v1/chats/refresh", {
           method: "POST", body: { account: name, folder: source.value || null },
         });
-      if (id !== request) return;
-      chats = result;
+        if (id !== request) return;
+        chats = result;
+      }
       filter();
     } catch (error) {
       if (id === request) status.textContent = error.message;

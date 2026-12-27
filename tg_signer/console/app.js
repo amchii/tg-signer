@@ -250,13 +250,14 @@ async function loadTasks(render = true) {
   const [tasks, stats] = await Promise.all([api("/api/v1/tasks"),
     state.page === "overview" ? api("/api/v1/sign-records/stats?today_only=true") : null]);
   state.tasks = tasks;
+  const attempted = stats?.days.reduce((sum, item) => sum + item.attempted, 0);
   if (stats) {
-    const attempted = stats.days.reduce((sum, item) => sum + item.attempted, 0);
     const succeeded = stats.days.reduce((sum, item) => sum + item.succeeded, 0);
     $("#overview-day").textContent = "今日签到 · 按对话统计  /  " + stats.today;
     $("#overview-outcome").textContent = attempted
       ? "成功 " + succeeded + " 次，失败 " + (attempted - succeeded) + " 次"
       : "今天还没有签到统计";
+    if (attempted || tasks.length) $("#page-overview").classList.remove("is-new");
   }
   updateTaskMetrics();
   if (render) {
@@ -267,6 +268,7 @@ async function loadTasks(render = true) {
   } else if (state.page === "tasks") {
     renderTaskTable();
   }
+  return attempted;
 }
 
 async function loadConfigNames(kind) {
@@ -280,14 +282,26 @@ function loadAllConfigs() {
 
 async function refreshOverview() {
   await checkHealth();
-  const [, configs, users, accounts] = await Promise.all([
+  const [attempted, configs, users, accounts] = await Promise.all([
     loadTasks(false),
     loadAllConfigs(),
     api("/api/v1/users"),
     api("/api/v1/accounts"),
   ]);
-  $("#first-account").hidden = accounts.accounts.length > 0;
-  $("#metric-configs").textContent = String(configs.flat().length);
+  const count = configs.flat().length;
+  const needsAccount = !accounts.accounts.length;
+  const guide = !attempted && !state.tasks.length && (needsAccount || !count);
+  $("#page-overview").classList.toggle("is-new", guide);
+  $("#first-account").hidden = !needsAccount;
+  $("#first-account").onclick = () => openLogin(accounts);
+  $$(".setup-steps li").forEach((item, i) => {
+    item.toggleAttribute("data-current", i === (needsAccount ? 0 : 1));
+  });
+  $("#setup-title").textContent = needsAccount ? "先登录 Telegram 账户" : "你想让账户做什么？";
+  $("#setup-hint").textContent = needsAccount
+    ? "登录后就能从最近对话里选群组和机器人。也可以先在下面试填配置。"
+    : "选一种场景开始。保存配置后，还需确认账户并启动任务。";
+  $("#metric-configs").textContent = String(count);
   $("#metric-users").textContent = String(users.length);
   renderRecentTasks();
 }
@@ -596,12 +610,11 @@ async function loadFolders(refresh = false, preferred = "") {
 const recentChats = createRecentChatsDialog({ $, api, element });
 
 async function refreshAccounts() {
-  const { accounts, fixed, in_memory: memory, default_account: defaultName, profiles } = await api("/api/v1/accounts");
+  const data = await api("/api/v1/accounts");
+  const { accounts, fixed, in_memory: memory, default_account: defaultName, profiles } = data;
   $("#add-account").hidden = fixed;
-  $("#login-storage").textContent = memory
-    ? "内存模式下会话仅保留至服务退出，重启后需要重新登录。"
-    : "会话保存在服务端的 .session 文件中。";
-  $("#add-account").onclick = () => openLogin(accounts.includes(defaultName) ? "" : defaultName);
+  $("#add-account").onclick = () => openLogin(data);
+  $("#account-next").hidden = !accounts.length;
   $("#accounts-note").textContent = fixed ? "服务已绑定固定会话。"
     : memory ? "内存模式 · 服务重启后需要重新登录。可通过「添加账户」登录或导入会话。"
     : accounts.length ? "列表显示本地会话。点击检查登录状态可连接 Telegram 验证授权。"
@@ -637,7 +650,7 @@ async function refreshAccounts() {
       action("检查登录状态", "accounts/check"),
       element("button", { ...recent, className: "button button-small button-secondary" }, "最近对话"),
       action("刷新 Folder", "folders/refresh"),
-      fixed ? null : element("button", { type: "button", className: "text-button", onClick: () => openLogin(account, true) }, "重新登录"),
+      fixed ? null : element("button", { type: "button", className: "text-button", onClick: () => openLogin(data, account) }, "重新登录"),
       fixed ? null : action("退出登录", "accounts/logout", true));
   }));
 }
@@ -661,15 +674,26 @@ function showLoginStep(step) {
   $("#login-value").focus();
 }
 
-function openLogin(account, replace = false) {
+function openLogin({ accounts, default_account: defaultName, in_memory: memory }, replaceAccount) {
+  const replace = Boolean(replaceAccount);
+  const account = replaceAccount || (accounts.includes(defaultName) ? "" : defaultName);
   $("#login-form").reset();
+  loginDialog.returnValue = "";
   loginDialog.dataset.replace = replace;
+  $("#login-storage").textContent = memory
+    ? "内存模式下会话仅保留至服务退出，重启后需要重新登录。"
+    : "会话保存在服务端的 .session 文件中。";
   $("#login-title").textContent = replace ? "重新登录" : "添加账户";
   $("#login-account").value = account;
-  $("#login-note").textContent = replace ? "成功后会替换此名称下的本地会话。" : "自定义本地名称，供启动任务时选择。";
+  $("#login-note").textContent = replace ? "成功后会替换此名称下的本地会话。"
+    : state.page === "configs" ? "给账户起个本地名称。登录后继续选择，已填的配置会保留。"
+    : "给账户起个本地名称，启动任务时用它区分多个账户。";
   loginDialog.showModal();
   showLoginStep("phone");
   if (!account) $("#login-account").focus();
+  return new Promise((resolve) => {
+    loginDialog.addEventListener("close", () => resolve(loginDialog.returnValue), { once: true });
+  });
 }
 
 function cancelLogin() {
@@ -700,9 +724,9 @@ $("#login-form").onsubmit = async (event) => {
     const result = await api("/api/v1/accounts/login" + (loginId ? "/" + loginId : ""), { method: "POST", body });
     loginId = result.login_id;
     if (loginId) return showLoginStep(result.step);
-    loginDialog.close();
+    loginDialog.close(account);
     toast(`${account} 已登录`);
-    await refreshAccounts();
+    if (state.page === "accounts" || state.page === "overview") await refreshPage();
   } catch (error) {
     if (loginId && error.code !== "invalid_login") {
       loginId = null;
@@ -742,7 +766,7 @@ const settings = createSettings({ api, toast, updateToken(token) {
   storage.setItem(TOKEN_KEY, token);
 } });
 const tools = createTools({ api, toast, populateAccounts, pickChat, openTaskLog });
-const configs = createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs });
+const configs = createConfigs({ api, toast, pickChat, openLogin, openTaskDialog, loadConfigNames, loadAllConfigs });
 
 function toggleMulti() {
   const multi = $("#task-multi").checked;

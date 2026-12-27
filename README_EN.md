@@ -200,9 +200,12 @@ Telegram only when the cache is missing or you click Refresh. Tasks scanning
 recent chats update the same file using their own limit. Folder scans leave it
 unchanged. If the cache from an older version shows a folder, click Refresh once.
 
-In Configs → Signer, choose a chat and search the cached list by name, username
-or ID. Select the latest 50 chats or a folder to fetch fresh results from Telegram.
-For a forum group you can also select a topic. In memory mode, if topics for a
+First-time users can sign in from Overview or start a draft first. If there are no
+accounts, choosing a chat or member in Configs prompts you to sign in and then
+returns to the draft. The chat picker uses the cache when available, otherwise
+it fetches up to 50 recent chats from Telegram. Search by name, username or ID,
+refresh the list or choose a folder. In Configs → Signer you can also select
+a forum topic. In memory mode, if topics for a
 cached group fail to load after a restart, refresh the chat list containing that group.
 Fill in the check-in action after
 adding the chat. The account and folder used for discovery can be changed at launch.

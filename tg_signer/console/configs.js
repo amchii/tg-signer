@@ -16,7 +16,7 @@ function pathFor(kind, name) {
   return "/api/v1/configs/" + kind + "/" + encodeURIComponent(name);
 }
 
-export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs }) {
+export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog, loadConfigNames, loadAllConfigs }) {
   const layout = $(".config-layout");
   const loadError = $("#config-load-error");
   const editor = $("#config-editor");
@@ -87,30 +87,30 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
 
   const previewCron = (expression, daily) => previewSchedule(api, expression, daily);
 
-  async function chooseChat(callback) {
+  async function withAccount(open) {
     const id = request;
     try {
-      const accounts = await api("/api/v1/accounts");
+      let accounts = await api("/api/v1/accounts");
       if (id !== request) return;
-      await pickChat(accounts, discovery?.account, (chat, source) => {
-        discovery = source;
-        callback(chat);
-      }, { title: "选择对话", topics: false });
+      if (!accounts.accounts.length) {
+        if (!await openLogin(accounts)) return;
+        accounts = await api("/api/v1/accounts");
+      }
+      if (id === request) await open(accounts);
     } catch (error) {
-      toast(error.message, true);
+      if (id === request) toast(error.message, true);
     }
   }
 
-  async function chooseMembers(chat, callback) {
-    const id = request;
-    try {
-      const accounts = await api("/api/v1/accounts");
-      if (id !== request) return;
-      if (!accounts.accounts.length) throw new Error("请先添加 Telegram 账户");
-      pickMember(api, accounts, discovery?.account, chat, callback);
-    } catch (error) {
-      toast(error.message, true);
-    }
+  function chooseChat(callback, options = { title: "选择对话", topics: false }) {
+    return withAccount((accounts) => pickChat(accounts, discovery?.account, (chat, source) => {
+      discovery = source;
+      callback(chat);
+    }, options));
+  }
+
+  function chooseMembers(chat, callback) {
+    return withAccount((accounts) => pickMember(api, accounts, discovery?.account, chat, callback));
   }
 
   function display(next) {
@@ -222,24 +222,16 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     if (next !== "yaml") preferred[kind] = next;
   }
 
-  async function addChat(index) {
-    const id = request;
-    try {
-      const accounts = await api("/api/v1/accounts");
-      if (id !== request) return;
-      await pickChat(accounts, discovery?.account, (target, source) => {
-        discovery = source;
-        const config = readDraft();
-        if (index === undefined) config.chats.push(newChat(target));
-        else Object.assign(config.chats[index], target);
-        writeDraft(config);
-        display(mode);
-        const cards = $$(".signer-chat");
-        cards[index ?? cards.length - 1].scrollIntoView({ block: "nearest" });
-      });
-    } catch (error) {
-      if (id === request) toast(error.message, true);
-    }
+  function addChat(index) {
+    return chooseChat((target) => {
+      const config = readDraft();
+      if (index === undefined) config.chats.push(newChat(target));
+      else Object.assign(config.chats[index], target);
+      writeDraft(config);
+      display(mode);
+      const cards = $$(".signer-chat");
+      cards[index ?? cards.length - 1].scrollIntoView({ block: "nearest" });
+    }, {});
   }
 
   function validatedDraft() {

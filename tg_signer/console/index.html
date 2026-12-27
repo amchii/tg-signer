@@ -82,21 +82,45 @@
         </header>
 
         <section class="page is-active" id="page-overview" aria-labelledby="page-title">
-          <a class="quick-action panel" id="first-account" href="#/accounts" hidden>
-            <span class="quick-icon">→</span>
-            <span><strong>添加 Telegram 账户</strong><small>登录后即可选择签到对话并创建配置</small></span>
-          </a>
           <div class="hero-panel">
             <div>
-              <p class="eyebrow eyebrow-light" id="overview-day">今日签到</p>
-              <h2 id="overview-outcome">正在读取签到统计…</h2>
-              <p id="overview-next"></p>
-              <a href="#/activity" class="hero-link">查看签到日历 →</a>
+              <div id="overview-guide">
+                <ol class="setup-steps">
+                  <li>登录账户</li><li>创建配置</li><li>启动任务</li>
+                </ol>
+                <h2 id="setup-title"></h2>
+                <p id="setup-hint"></p>
+                <button class="button" type="button" id="first-account">登录 Telegram</button>
+              </div>
+              <div id="overview-stats">
+                <p class="eyebrow eyebrow-light" id="overview-day">今日签到</p>
+                <h2 id="overview-outcome">正在读取签到统计…</h2>
+                <p id="overview-next"></p>
+                <a href="#/activity" class="hero-link">查看签到日历 →</a>
+              </div>
             </div>
             <div class="hero-meta">
               <span>SERVER VERSION</span>
               <strong id="server-version">—</strong>
             </div>
+          </div>
+
+          <div class="setup-options">
+            <a href="#/configs" class="panel">
+              <strong>定时签到</strong>
+              <span>每天给机器人发指令，还能接着点回复里的按钮。</span>
+              <small>配置签到 →</small>
+            </a>
+            <a href="#/configs/monitor" class="panel">
+              <strong>消息监控</strong>
+              <span>群里有人问“营业时间”时，自动回复一段文字。</span>
+              <small>配置监控 →</small>
+            </a>
+            <a href="#/configs/automation" class="panel">
+              <strong>自动化规则</strong>
+              <span>把含关键词的消息转发到另一处，或定时发送提醒。</span>
+              <small>配置自动化 →</small>
+            </a>
           </div>
 
           <div class="metric-grid">
@@ -143,7 +167,7 @@
               </div>
               <button class="quick-action" type="button" id="quick-run-once">
                 <span class="quick-icon">01</span>
-                <span><strong>执行一次签到</strong><small>选择 signer 配置立即运行</small></span>
+                <span><strong>执行一次签到</strong><small>选择签到配置，确认后立即运行</small></span>
                 <span aria-hidden="true">→</span>
               </button>
               <a class="quick-action" href="#/configs">
@@ -220,6 +244,7 @@
             </div>
             <p class="toolbar-note" id="accounts-note"></p>
             <div id="account-list"></div>
+            <a class="button button-primary" href="#/configs" id="account-next" hidden>去配置签到 →</a>
           </article>
         </section>
 
@@ -472,7 +497,7 @@
           <img class="auth-mark" src="/console/logo.svg" width="42" height="42" alt="">
           <p class="eyebrow">LOCAL API ACCESS</p>
           <h1 id="auth-title">连接到 tg-signer</h1>
-          <p>输入 API Token 以访问任务、配置与运行数据。</p>
+          <p>使用服务端的 API Token 连接控制台。连接后再登录 Telegram 账户。</p>
           <label for="api-token">API Token</label>
           <div class="token-field">
             <input id="api-token" type="password" autocomplete="off" required placeholder="粘贴 Token">
@@ -485,7 +510,7 @@
           <p id="remember-hint">默认仅当前标签页有效。请只在个人设备上勾选。</p>
           <p class="form-error" id="auth-error" role="alert"></p>
           <button class="button button-primary button-block" type="submit">连接 Console</button>
-          <small>默认 Token 文件：&lt;workdir&gt;/api.token</small>
+          <small>默认在服务工作目录的 api.token 文件里。使用他人搭建的服务时，请向管理员获取。</small>
         </form>
       </div>
     </template>
@@ -547,9 +572,9 @@
           <label for="chat-source">对话来源</label>
           <div class="folder-controls">
             <select id="chat-source"></select>
-            <button class="button button-secondary" id="refresh-chat-folders" type="button">刷新 Folder</button>
+            <button class="button button-secondary" id="refresh-chat-folders" type="button">刷新文件夹</button>
           </div>
-          <small>选择最近对话或 Folder 时从 Telegram 获取。Folder 仅包含手动添加或置顶的对话。</small>
+          <small>首次从 Telegram 读取最近 50 个对话，之后优先用缓存。文件夹只包含手动添加或置顶的对话。</small>
         </div>
         <div class="field">
           <label for="chat-search">搜索对话</label>
