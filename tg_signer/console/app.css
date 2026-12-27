@@ -1829,3 +1829,32 @@ input[type=checkbox] { accent-color: var(--green); }
   .content-panel { padding: 14px; }
   #tools-tabs a { padding-inline: 9px; }
 }
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.settings-info {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px 20px;
+  font-size: 13px;
+}
+.settings-info dt { color: var(--ink-soft); }
+.settings-info dd { margin: 0; overflow-wrap: anywhere; }
+.sidebar { overflow-y: auto; }
+@media (max-width: 780px) {
+  .sidebar { overflow: visible; }
+  .nav { justify-self: stretch; margin-left: 12px; }
+  .nav-item { flex-shrink: 0; }
+}
+
+@media (max-width: 660px) {
+  .brand strong, .full-nav-label, .nav-count { display: none; }
+  .nav { margin-left: 6px; justify-content: space-between; }
+  .nav-item { padding-inline: clamp(5px, 1.5vw, 10px); }
+  .sidebar { padding-inline: 10px; }
+  .toast-region { top: 70px; }
+}

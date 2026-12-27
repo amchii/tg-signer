@@ -38,6 +38,8 @@ def run_api_server(
         workdir=Path(obj["workdir"]),
         session_dir=Path(obj["session_dir"]),
         account=obj["account"],
+        account_locked=obj.get("account_locked", False),
+        log_level_locked=obj.get("log_level_locked", False),
         proxy=obj["proxy"],
         session_string=obj["session_string"],
         in_memory=obj["in_memory"],

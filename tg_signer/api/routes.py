@@ -68,12 +68,15 @@ from .schemas import (
     UserResponse,
 )
 from .security import ApiError, require_api_token
+from .settings import router as settings_router
 
 health_router = APIRouter(prefix="/api/v1/health", tags=["health"])
 api_router = APIRouter(
     prefix="/api/v1",
     dependencies=[Depends(require_api_token)],
 )
+
+api_router.include_router(settings_router)
 
 
 def _settings(request: Request):

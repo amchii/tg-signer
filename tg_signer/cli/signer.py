@@ -209,6 +209,10 @@ def tg_signer(
                 % f"{proxy['scheme']}://{proxy['hostname']}:{proxy['port']}"
             )
         logger.info(f"Using account: {account}")
+    for option in ("account", "log_level"):
+        ctx.obj[option + "_locked"] = (
+            ctx.get_parameter_source(option) != click.core.ParameterSource.DEFAULT
+        )
     ctx.obj["proxy"] = proxy
     ctx.obj["session_dir"] = session_dir
     ctx.obj["account"] = account

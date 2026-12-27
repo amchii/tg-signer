@@ -146,13 +146,13 @@ def list_task_names(kind: ConfigKind, workdir: Path | str) -> list[str]:
     )
 
 
-def _atomic_json_write(
+def atomic_json_write(
     path: Path, payload: dict[str, Any] | list[dict[str, Any]]
 ) -> None:
-    _atomic_text_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    atomic_text_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
-def _atomic_text_write(path: Path, text: str) -> None:
+def atomic_text_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
     try:
@@ -172,6 +172,15 @@ def _atomic_text_write(path: Path, text: str) -> None:
     finally:
         if temp_path is not None and temp_path.exists():
             temp_path.unlink()
+
+
+def load_server_preferences(workdir: Path) -> dict:
+    path = workdir / "server_settings.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def save_server_preferences(workdir: Path, data: dict) -> None:
+    atomic_json_write(workdir / "server_settings.json", data)
 
 
 class FolderInfo(BaseModel):
@@ -204,7 +213,7 @@ def load_recent_chats(user_dir: Path) -> ChatSnapshot:
 
 
 def save_recent_chats(user_dir: Path, chats: list[dict[str, Any]]) -> None:
-    _atomic_json_write(user_dir / "latest_chats.json", chats)
+    atomic_json_write(user_dir / "latest_chats.json", chats)
 
 
 class AccountProfile(BaseModel):
@@ -249,7 +258,7 @@ class AccountCache:
     def bind(self, profile: AccountProfile) -> None:
         if self.in_memory and not self.session_string:
             return
-        _atomic_json_write(
+        atomic_json_write(
             self.profile_path,
             {"profile": profile.model_dump(), "revision": self._revision()},
         )
@@ -266,7 +275,7 @@ class AccountCache:
 
     def save(self, user_id: int, snapshot: FolderSnapshot) -> None:
         path = self.workdir / "users" / str(user_id) / "folders.json"
-        _atomic_json_write(path, snapshot.model_dump(mode="json"))
+        atomic_json_write(path, snapshot.model_dump(mode="json"))
 
 
 def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry:
@@ -284,7 +293,7 @@ def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry
         raise ValueError(f"无法解析配置: {kind}/{name}")
     cfg, from_old = loaded
     if from_old:
-        _atomic_json_write(path, cfg.to_jsonable())
+        atomic_json_write(path, cfg.to_jsonable())
     return ConfigEntry(
         name=validate_resource_name(name),
         path=path,
@@ -375,9 +384,9 @@ def save_config(
         yaml_source = (
             content if isinstance(content, str) else dump_yaml(cfg.to_jsonable())
         )
-        _atomic_text_write(path, yaml_source)
+        atomic_text_write(path, yaml_source)
     else:
-        _atomic_json_write(path, cfg.to_jsonable())
+        atomic_json_write(path, cfg.to_jsonable())
     return ConfigEntry(
         name=validate_resource_name(name),
         path=path,
@@ -548,7 +557,7 @@ class TaskHistoryStore:
         return json.loads(self.active_path.read_text(encoding="utf-8"))
 
     def save_active(self, tasks: list[dict[str, Any]]) -> None:
-        _atomic_json_write(self.active_path, tasks)
+        atomic_json_write(self.active_path, tasks)
 
     def save(self, snapshot: dict[str, Any], limit: int) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:

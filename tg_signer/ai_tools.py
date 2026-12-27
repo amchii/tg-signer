@@ -11,6 +11,7 @@ from typing_extensions import Optional, Required, TypedDict
 if TYPE_CHECKING:
     from openai import AsyncOpenAI  # 在性能弱的机器上导入openai包实在有些慢
 
+from tg_signer.services import atomic_json_write
 from tg_signer.utils import UserInput, print_to_user
 
 DEFAULT_MODEL = "gpt-6-luna"
@@ -62,8 +63,7 @@ class OpenAIConfigManager:
     def save_config(self, api_key: str, base_url: str = None, model: str = None):
         config_file = self.get_config_file()
         config = OpenAIConfig(api_key=api_key, base_url=base_url, model=model)
-        with open(config_file, "w", encoding="utf-8") as fp:
-            json.dump(config, fp, ensure_ascii=False, indent=2)
+        atomic_json_write(config_file, config)
 
     def load_config(self) -> Optional[OpenAIConfig]:
         # 环境变量优先

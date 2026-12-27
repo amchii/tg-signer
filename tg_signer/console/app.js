@@ -1,4 +1,5 @@
 import { $, $$, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
+import { createSettings } from "./settings.js";
 import { createTools } from "./tools.js";
 import { createConfigs } from "./configs.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
@@ -18,6 +19,7 @@ const PAGE_META = {
   tasks: ["任务", "TASKS"],
   accounts: ["账户", "ACCOUNTS"],
   configs: ["配置", "CONFIGS"],
+  settings: ["设置", "SETTINGS"],
   tools: ["消息工具", "TOOLS"],
   activity: ["运行信息", "RUNTIME"],
 };
@@ -70,6 +72,9 @@ function clearSavedToken(token) {
 
 function showAuth(message = "") {
   state.authenticated = false;
+  $$("dialog[open]").forEach((view) => view.close());
+  $("#settings-grid").replaceChildren();
+  $("#tool-form").reset();
   $("#connecting").hidden = true;
   $(".app-shell").hidden = true;
   if (!authLayer.isConnected) document.body.append(authLayer);
@@ -521,6 +526,7 @@ async function refreshPage() {
     if (state.page === "overview") await refreshOverview();
     if (state.page === "tasks") await refreshTasks();
     if (state.page === "accounts") await refreshAccounts();
+    if (state.page === "settings") await settings.refresh();
     if (state.page === "configs") await configs.refresh(state.configKind);
     if (state.page === "activity") await refreshActivity();
     if (state.page === "tools") await tools.refresh(currentHash.split("/")[2]);
@@ -549,6 +555,7 @@ async function followAddress(initial = false) {
       history.go(historyIndex - index);
       return;
     }
+    if (state.page === "settings") settings.leave();
     if (state.page === "tools") tools.leave();
     if (state.page === "configs") configs.leave();
     dialogRequest++;
@@ -838,6 +845,12 @@ function populateAccounts(select, { accounts, fixed, default_account: defaultAcc
 
 const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
 
+const settings = createSettings({ api, toast, updateToken(token) {
+  const storage = localStorage.getItem(TOKEN_KEY) === state.token ? localStorage : sessionStorage;
+  clearSavedToken();
+  state.token = token;
+  storage.setItem(TOKEN_KEY, token);
+} });
 const tools = createTools({ api, toast, populateAccounts, pickChat, openTaskLog });
 const configs = createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs });
 
@@ -973,6 +986,7 @@ function bindEvents() {
   });
   $("#change-token").addEventListener("click", () => {
     if (state.page === "configs" && !configs.confirmDiscard()) return;
+    if (state.page === "settings") settings.leave();
     if (state.page === "tools") tools.leave();
     if (state.page === "configs") configs.leave();
     clearSavedToken();

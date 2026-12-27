@@ -19,6 +19,7 @@ from tg_signer.task_manager import TaskManager, WorkerRuntime
 from .login import LoginManager
 from .routes import api_router, health_router
 from .security import ApiError, require_api_token, resolve_api_token
+from .settings import apply_preferences
 
 logger = logging.getLogger("tg-signer")
 
@@ -37,6 +38,8 @@ class ApiSettings:
     request_timeout: float = 30.0
     stop_timeout: float = 10.0
     sync_schedule_limit: int = 10
+    account_locked: bool = False
+    log_level_locked: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "workdir", self.workdir.expanduser().resolve())
@@ -53,7 +56,10 @@ def create_app(settings: ApiSettings) -> FastAPI:
     async def lifespan(app: FastAPI):
         instance_lock = server_instance_lock(settings.workdir).acquire()
         manager: TaskManager | None = None
+        original_level = logger.level
         try:
+            effective = apply_preferences(settings)
+            app.state.settings = effective
             token, token_path = resolve_api_token(
                 settings.workdir,
                 explicit_token=settings.api_token,
@@ -64,7 +70,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 sign_log=sign_log,
                 workdir=settings.workdir,
                 session_dir=settings.session_dir,
-                proxy=settings.proxy,
+                proxy=effective.proxy,
                 session_string=settings.session_string,
                 fixed_account=settings.account if settings.session_string else None,
                 in_memory=settings.in_memory,
@@ -89,6 +95,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 await manager.shutdown()
                 await app.state.logins.shutdown()
         finally:
+            logger.setLevel(original_level)
             instance_lock.release()
 
     app = FastAPI(
@@ -99,6 +106,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    app.state.startup_settings = settings
     app.state.settings = settings
     app.state.ready = False
 

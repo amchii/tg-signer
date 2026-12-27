@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from tg_signer.services import atomic_text_write
+
 
 class ApiError(Exception):
     def __init__(self, status_code: int, code: str, message: str) -> None:
@@ -73,3 +75,7 @@ def resolve_api_token(
         if mode & 0o077:
             raise RuntimeError(f"无法限制 API Token 文件权限: {path}")
     return token, path
+
+
+def replace_api_token(path: Path, token: str) -> None:
+    atomic_text_write(path, token + "\n")

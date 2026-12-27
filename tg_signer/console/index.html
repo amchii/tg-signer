@@ -42,11 +42,15 @@
           </a>
           <a class="nav-item" href="#/tools">
             <span class="nav-icon" aria-hidden="true">↗</span>
-            消息工具
+            <span><span class="full-nav-label">消息</span>工具</span>
           </a>
           <a class="nav-item" href="#/activity">
             <span class="nav-icon" aria-hidden="true">≋</span>
-            运行信息
+            <span>运行<span class="full-nav-label">信息</span></span>
+          </a>
+          <a class="nav-item" href="#/settings">
+            <span class="nav-icon" aria-hidden="true">⚙</span>
+            设置
           </a>
         </nav>
 
@@ -393,6 +397,9 @@
             <p class="log-hint">显示本次服务启动后最近 500 条记录。消息正文和完整诊断信息仅在服务器本机可见。</p>
             <pre class="log-view" id="log-view">暂无日志</pre>
           </article>
+        </section>
+        <section class="page" id="page-settings" aria-labelledby="page-title">
+          <div class="settings-grid" id="settings-grid"></div>
         </section>
       </main>
     </div>
