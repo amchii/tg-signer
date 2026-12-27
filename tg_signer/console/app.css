@@ -1962,6 +1962,8 @@ input[type=checkbox] { accent-color: var(--green); }
 .calendar-grid .has-failure { background: #ffe5c7; color: #8d4f0a; }
 .calendar-grid .is-today { outline: 1px solid var(--green); }
 .calendar-grid button:disabled { cursor: default; }
+.calendar-grid button[aria-pressed="true"] { background: var(--green-dark); color: white; }
+#record-list { scroll-margin-top: 70px; }
 .calendar-grid button:hover:enabled { background: var(--green); color: white; }
 .record-row { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(145px, 1fr) minmax(90px, .65fr) auto; }
 .record-row span, .record-row strong { font-size: 13px; }

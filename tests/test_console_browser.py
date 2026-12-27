@@ -12,6 +12,7 @@ from pyrogram import raw
 from tests.test_api import AUTH, TOKEN
 from tg_signer import core
 from tg_signer.api import ApiSettings, create_app
+from tg_signer.sign_record_store import SignRecordStore
 
 playwright = pytest.importorskip("playwright.sync_api")
 expect = playwright.expect
@@ -236,3 +237,29 @@ def test_yaml_draft_and_backup(console, tmp_path):
         page.click("#restore-configs")
     chooser.value.set_files(path)
     expect(page.locator("#config-editor")).to_have_value(text)
+
+
+def test_calendar_navigation_and_filtered_csv(console, tmp_path):
+    page = console
+    store = SignRecordStore(tmp_path)
+    for n in range(1, 25):
+        day = f"2026-01-{n:02d}"
+        store.upsert_record("daily", "1", day, day + "T08:00:00+08:00")
+    store.record_stats("daily", "1", "2026-01-01", 2, 1)
+    page.click('.nav-item[href="#/activity"]')
+    expect(page.locator(".record-row")).to_have_count(20)
+    page.fill("#record-from", "2026-01-01")
+    page.locator(".calendar-grid button.has-failure").click()
+    expect(page.locator("#record-metrics")).to_contain_text("50.0%")
+    expect(page.locator(".record-row")).to_have_count(1)
+    page.locator('.calendar-grid button[aria-label^="2026-01-02"]').click()
+    expect(page.locator("#record-list")).to_contain_text("2026-01-02")
+    page.locator('.calendar-grid button[aria-pressed="true"]').click()
+    expect(page.locator(".record-row")).to_have_count(20)
+    page.click("#record-next")
+    expect(page.locator(".record-row")).to_have_count(4)
+    with page.expect_download() as info:
+        page.click("#record-export")
+    path = tmp_path / "records.csv"
+    info.value.save_as(path)
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 25

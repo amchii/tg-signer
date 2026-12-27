@@ -38,16 +38,16 @@ export function createRecords({ api, refresh }) {
   const end = $("#record-until");
   const pages = $("#record-page");
   const actionStatus = $("#maintenance-status");
-  let rows = [], filtered = [], page = 0, month, today;
+  let rows = [], filtered = [], page = 0, month, today, focusedDay = "";
 
-  function renderCalendar() {
+  function renderCalendar(range) {
     const date = atMidnight(month + "-01");
     $("#current-month").textContent = month;
     const items = [..."一二三四五六日"].map((day) => el("span", {}, day));
     const offset = (date.getUTCDay() + 6) % 7;
     for (let i = 0; i < offset; i++) items.push(el("span"));
     const days = new Map();
-    for (const item of filtered) {
+    for (const item of range) {
       const status = days.get(item.date) || { signed: false, failed: 0 };
       status.signed ||= Boolean(item.timestamp);
       if (item.attempted) status.failed += item.attempted - item.succeeded;
@@ -59,11 +59,11 @@ export function createRecords({ api, refresh }) {
       const label = day + (status?.signed ? " 已签到" : "") + (status?.failed ? " 失败 " + status.failed : "");
       items.push(el("button", {
         className: [status?.failed ? "has-failure" : status?.signed ? "has-record" : "", day === today ? "is-today" : ""].join(" "),
-        type: "button", title: label, "aria-label": label, disabled: !status,
+        type: "button", title: label, "aria-label": label, "aria-pressed": focusedDay === day, disabled: !status,
         onClick: () => {
-          start.value = end.value = day;
-          filter();
-          $("#record-list").scrollIntoView({ block: "nearest" });
+          focusedDay = focusedDay === day ? "" : day;
+          page = 0;
+          filter(false);
         },
       }, date.getUTCDate()));
       date.setUTCDate(date.getUTCDate() + 1);
@@ -78,10 +78,10 @@ export function createRecords({ api, refresh }) {
       attempted += row.attempted || 0;
       succeeded += row.succeeded || 0;
     }
-    const lastDay = end.value && end.value < today ? end.value : today;
+    const lastDay = focusedDay || (end.value && end.value < today ? end.value : today);
     const cursor = atMidnight(lastDay);
     let streak = 0;
-    if (lastDay === today && !dates.has(today)) cursor.setUTCDate(cursor.getUTCDate() - 1);
+    if (!focusedDay && lastDay === today && !dates.has(today)) cursor.setUTCDate(cursor.getUTCDate() - 1);
     while (dates.has(dateKey(cursor))) {
       streak++;
       cursor.setUTCDate(cursor.getUTCDate() - 1);
@@ -102,7 +102,7 @@ export function createRecords({ api, refresh }) {
     pages.textContent = total ? "第 " + (page + 1) + " / " + total + " 页" : "";
     $("#record-prev").disabled = page === 0;
     $("#record-next").disabled = page + 1 >= total;
-    $("#record-count").textContent = filtered.length + " 条";
+    $("#record-count").textContent = (focusedDay ? focusedDay + " · " : "") + filtered.length + " 条";
     $("#record-export").disabled = !filtered.length;
     const items = filtered.slice(page * pageSize, (page + 1) * pageSize).map((item) => {
       const time = item.timestamp?.slice(11, 19) || "";
@@ -119,12 +119,16 @@ export function createRecords({ api, refresh }) {
   }
 
   function filter(reset = true) {
-    if (reset) page = 0;
-    filtered = rows.filter((r) => (!task.value || task.value === r.task)
+    if (reset) {
+      page = 0;
+      focusedDay = "";
+    }
+    const range = rows.filter((r) => (!task.value || task.value === r.task)
       && (!user.value || user.value === r.user_id)
       && (!start.value || start.value <= r.date) && (!end.value || end.value >= r.date));
+    filtered = focusedDay ? range.filter((r) => r.date === focusedDay) : range;
     renderMetrics();
-    renderCalendar();
+    renderCalendar(range);
     renderPage();
   }
 
@@ -149,13 +153,18 @@ export function createRecords({ api, refresh }) {
     const date = atMidnight(month + "-01");
     date.setUTCMonth(date.getUTCMonth() + offset);
     month = dateKey(date).slice(0, 7);
-    renderCalendar();
+    filter();
   }
   $("#prev-month").onclick = () => moveMonth(-1);
   $("#next-month").onclick = () => moveMonth(1);
-  $("#this-month").onclick = () => { month = today.slice(0, 7); renderCalendar(); };
-  $("#record-prev").onclick = () => { page--; renderPage(); };
-  $("#record-next").onclick = () => { page++; renderPage(); };
+  $("#this-month").onclick = () => { month = today.slice(0, 7); filter(); };
+  function movePage(offset) {
+    page += offset;
+    renderPage();
+    $("#record-list").scrollIntoView({ block: "start" });
+  }
+  $("#record-prev").onclick = () => movePage(-1);
+  $("#record-next").onclick = () => movePage(1);
   $("#record-export").onclick = () => {
     const lines = [["任务", "用户 ID", "日期", "签到时间", "成功次数", "尝试次数", "来源"],
       ...filtered.map((r) => [r.task, r.user_id, r.date, r.timestamp, r.succeeded, r.attempted, r.source])];
