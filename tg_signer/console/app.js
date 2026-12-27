@@ -1,4 +1,5 @@
 import { $, $$, check, dialog, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
+import { createRecords, createUsers, createLogControls } from "./activity.js";
 import { createSettings } from "./settings.js";
 import { createTools } from "./tools.js";
 import { createConfigs } from "./configs.js";
@@ -34,8 +35,6 @@ const state = {
   tasks: [],
   configs: { signer: [], monitor: [], automation: [] },
   configKind: "signer",
-  records: [],
-  users: [],
   logs: [],
   selectedLog: "signer.log",
 };
@@ -273,7 +272,6 @@ async function refreshOverview() {
     api("/api/v1/accounts"),
   ]);
   $("#first-account").hidden = accounts.accounts.length > 0;
-  state.users = users;
   $("#metric-configs").textContent = String(configs.flat().length);
   $("#metric-users").textContent = String(users.length);
   renderRecentTasks();
@@ -284,74 +282,8 @@ async function refreshTasks() {
   updateTaskNameOptions();
 }
 
-function flattenRecords() {
-  return state.records
-    .flatMap((group) =>
-      group.records.map(([date, timestamp]) => ({
-        task: group.task,
-        userId: group.user_id || "—",
-        date,
-        timestamp,
-        source: group.source,
-      })),
-    )
-    .sort((left, right) => String(right.timestamp).localeCompare(String(left.timestamp)))
-    .slice(0, 200);
-}
-
-function renderRecords() {
-  const records = flattenRecords();
-  $("#record-count").textContent = `${records.length} 条`;
-  if (!records.length) {
-    replaceChildren($("#record-list"), [
-      element("div", { className: "empty-state" }, element("strong", {}, "暂无签到记录")),
-    ]);
-    return;
-  }
-  replaceChildren(
-    $("#record-list"),
-    records.map((record) =>
-      element(
-        "div",
-        { className: "record-row" },
-        element("strong", {}, record.task),
-        element("span", {}, record.userId),
-        element("span", {}, `${record.date} · ${formatTime(record.timestamp)}`),
-        element("span", { className: "source-tag" }, record.source),
-      ),
-    ),
-  );
-}
-
-function userDisplayName(user) {
-  const data = user.data || {};
-  return [data.first_name, data.last_name].filter(Boolean).join(" ") || data.username || `用户 ${user.user_id}`;
-}
-
-function renderUsers() {
-  $("#user-count").textContent = `${state.users.length} 个`;
-  if (!state.users.length) {
-    replaceChildren($("#user-grid"), [
-      element("div", { className: "empty-state" }, element("strong", {}, "暂无用户缓存")),
-    ]);
-    return;
-  }
-  replaceChildren(
-    $("#user-grid"),
-    state.users.map((user) => {
-      const name = userDisplayName(user);
-      const initial = [...name][0]?.toUpperCase() || "U";
-      return element(
-        "article",
-        { className: "user-card" },
-        element("span", { className: "user-avatar", "aria-hidden": "true" }, initial),
-        element("strong", { title: name }, name),
-        element("small", {}, `ID ${user.user_id}`),
-        element("small", {}, `${user.latest_chats.length} 个缓存对话`),
-      );
-    }),
-  );
-}
+const renderRecords = createRecords({ api, refresh: refreshActivity });
+const renderUsers = createUsers({ api, refresh: refreshActivity, toast });
 
 function renderLogOptions() {
   const select = $("#log-name");
@@ -368,12 +300,8 @@ function renderLogOptions() {
   select.disabled = !state.logs.length;
 }
 
-function renderLog(view, lines, empty, followEnd) {
-  const follow = followEnd || view.scrollHeight - view.scrollTop - view.clientHeight < 32;
-  const content = lines.length ? lines.join("\n") : empty;
-  if (view.textContent !== content) view.textContent = content;
-  if (follow) view.scrollTop = view.scrollHeight;
-}
+const renderLog = createLogControls($("#log-view"), () => state.selectedLog);
+const renderTaskLog = createLogControls($("#task-log-view"), () => "task-" + logTask.id + ".log");
 
 const taskLogDialog = $("#task-log-dialog");
 let logTask = null;
@@ -393,7 +321,7 @@ function openTaskLog(task) {
   logTask = { ...task };
   $("#task-log-title").textContent = `${task.task_name} · 运行日志`;
   renderTaskLogInfo(task);
-  $("#task-log-view").textContent = "正在读取日志…";
+  renderTaskLog([], "正在读取日志…", true, true);
   $("#task-log-hint").textContent = "";
   taskLogDialog.showModal();
   loadTaskLog(true);
@@ -408,13 +336,13 @@ async function loadTaskLog(initial = false) {
     const log = await api(`${path}/logs`);
     if (logTask !== task) return;
     // 日志可能先于任务列表进入终态，签到结果和结束时间以本次任务详情为准。
-    if (ACTIVE_STATUSES.has(task.status) && !ACTIVE_STATUSES.has(log.status)) {
+    if (task.status !== log.status || ACTIVE_STATUSES.has(log.status)) {
       const finished = await api(path);
       if (logTask !== task) return;
       Object.assign(task, finished);
     }
     renderTaskLogInfo({ ...task, status: log.status });
-    renderLog($("#task-log-view"), log.lines, "暂无运行日志", initial);
+    renderTaskLog(log.lines, "暂无运行日志", initial);
     $("#task-log-hint").textContent = `最近 ${log.lines.length} 条 · 最多保留 500 条`;
   } catch (error) {
     if (logTask !== task) return;
@@ -430,14 +358,14 @@ async function loadTaskLog(initial = false) {
 
 async function loadSelectedLog(silent = false) {
   if (!state.selectedLog) {
-    $("#log-view").textContent = "暂无日志";
+    renderLog([], "暂无日志", true);
     return;
   }
   try {
-    const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=500`);
+    const log = await api(`/api/v1/logs/${encodeURIComponent(state.selectedLog)}?tail=2000`);
     if (log.name !== state.selectedLog) return;
     const empty = log.name === "signer.log" ? "暂无签到日志，启动签到任务后会显示执行进度。" : "暂无任务状态变化";
-    renderLog($("#log-view"), log.lines, empty, !silent);
+    renderLog(log.lines, empty, !silent);
     if (!silent) setUpdated();
   } catch (error) {
     if (!silent) toast(errorMessage(error), true);
@@ -445,16 +373,15 @@ async function loadSelectedLog(silent = false) {
 }
 
 async function refreshActivity() {
-  const [records, users, logs] = await Promise.all([
+  const [records, stats, users, logs] = await Promise.all([
     api("/api/v1/sign-records"),
+    api("/api/v1/sign-records/stats"),
     api("/api/v1/users"),
     api("/api/v1/logs"),
   ]);
-  state.records = records;
-  state.users = users;
   state.logs = logs;
-  renderRecords();
-  renderUsers();
+  renderRecords(records, stats);
+  renderUsers(users);
   renderLogOptions();
   if ($("#activity-logs").classList.contains("is-active")) await loadSelectedLog(true);
 }
@@ -961,6 +888,7 @@ function bindEvents() {
   $("#task-kind").addEventListener("change", updateTaskNameOptions);
   $("#log-name").addEventListener("change", (event) => {
     state.selectedLog = event.target.value;
+    renderLog([], "正在读取日志…", true, true);
     loadSelectedLog();
   });
   $("#change-token").addEventListener("click", () => {

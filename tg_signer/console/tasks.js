@@ -154,5 +154,15 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
   for (const button of $$("[data-control]")) {
     button.onclick = () => perform(button.dataset.control, chosen());
   }
+  $("#clear-task-history").onclick = async () => {
+    if (!confirm("永久清空所有已结束任务的运行历史和单次日志？正在运行或暂停的任务及签到记录将保留。")) return;
+    try {
+      const data = await api("/api/v1/task-history", { method: "DELETE" });
+      await loadTasks();
+      toast("已清除 " + data.removed + " 条运行历史");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  };
   return render;
 }

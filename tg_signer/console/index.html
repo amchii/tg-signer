@@ -208,6 +208,7 @@
               <span>启动一个任务后，它会出现在这里。</span>
             </div>
           </article>
+          <button id="clear-task-history" type="button" class="text-button">清空已结束的任务历史</button>
         </section>
 
         <section class="page" id="page-accounts" aria-labelledby="page-title">
@@ -392,7 +393,49 @@
               <div><p class="eyebrow">SIGN RECORDS</p><h2>最近签到</h2></div>
               <span class="panel-meta" id="record-count">0 条</span>
             </div>
+            <div class="record-filters">
+              <label class="field"><span class="select-label">任务</span><select id="record-task"></select></label>
+              <label class="field"><span class="select-label">用户</span><select id="record-user"></select></label>
+              <label class="field"><span class="select-label">开始日期</span><input id="record-from" type="date"></label>
+              <label class="field"><span class="select-label">结束日期</span><input id="record-until" type="date"></label>
+              <button class="text-button" type="button" id="record-reset">清除筛选</button>
+              <button class="button button-secondary" type="button" id="record-export">导出 CSV</button>
+            </div>
+            <div class="record-overview">
+              <div class="record-metrics" id="record-metrics"></div>
+              <div class="calendar">
+                <div class="control-row">
+                  <button class="text-button" type="button" id="prev-month" aria-label="上个月">←</button>
+                  <strong id="current-month"></strong>
+                  <button class="text-button" type="button" id="this-month">本月</button>
+                  <button class="text-button" type="button" id="next-month" aria-label="下个月">→</button>
+                </div>
+                <div id="record-calendar" class="calendar-grid"></div>
+              </div>
+            </div>
+            <p class="hint">绿色表示有签到记录，橙色表示有失败对话。点击日期查看当天详情。成功率按实际完成动作的对话次数计算，旧记录不计入。部分成功也会计为签到日。</p>
             <div class="record-list" id="record-list"></div>
+            <div class="control-row pager">
+              <span id="record-page" class="hint"></span>
+              <button type="button" class="text-button" id="record-prev">上一页</button>
+              <button type="button" class="text-button" id="record-next">下一页</button>
+            </div>
+            <details class="maintenance">
+              <summary>迁移和清理记录</summary>
+              <div class="rule-stack">
+                <div class="control-row">
+                  <label class="field"><span class="select-label">旧记录归属的用户 ID（可选）</span><input id="legacy-user" inputmode="numeric" placeholder="可自动识别单一用户"></label>
+                  <button id="migrate-records" type="button" class="button button-secondary">迁移旧 JSON</button>
+                </div>
+                <small class="hint">保留原文件，跳过已有日期。用户 ID 仅用于没有用户目录的旧记录。</small>
+                <div class="control-row">
+                  <label class="field"><span class="select-label">清理此日期之前的记录</span><input id="cleanup-date" type="date"></label>
+                  <button id="cleanup-records" type="button" class="button button-danger-text">清理历史签到</button>
+                </div>
+                <small class="hint">作用于所有任务和用户的 SQLite 记录与统计。每个任务、用户保留最后一条签到记录用于调度。</small>
+                <span id="maintenance-status" role="status" class="hint"></span>
+              </div>
+            </details>
           </article>
 
           <article class="panel activity-panel" id="activity-users">
@@ -412,7 +455,7 @@
                 <label class="checkbox"><input id="log-auto-refresh" type="checkbox" checked> 自动刷新</label>
               </div>
             </div>
-            <p class="log-hint">显示本次服务启动后最近 500 条记录。消息正文和完整诊断信息仅在服务器本机可见。</p>
+            <p class="log-hint">显示本次服务启动后最近 2,000 条记录。消息正文和完整诊断信息仅在服务器本机可见。</p>
             <pre class="log-view" id="log-view">暂无日志</pre>
           </article>
         </section>
