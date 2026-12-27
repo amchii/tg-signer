@@ -224,3 +224,26 @@ def test_trigger_rejects_legacy_flatten_fields():
                 "handlers": [{"handler": "send_text", "params": {"text": "ok"}}],
             }
         )
+
+
+@pytest.mark.asyncio
+async def test_rule_outcome_persisted_and_logged_without_inputs(tmp_path):
+    worker = make_worker(tmp_path)
+    worker.config = AutomationConfig(
+        rules=[
+            RuleConfig(
+                id="hello",
+                triggers=[MessageTriggerConfig(type="message")],
+                handlers=[HandlerConfig(handler="missing", params={"key": "private"})],
+            )
+        ]
+    )
+    events = []
+    worker.on_progress = lambda level, message: events.append((level, message))
+    await worker.on_message(
+        None, Message(id=1, text="private", chat=Chat(id=2, type=ChatType.GROUP))
+    )
+    state = worker.state.get_trigger_state("hello", "hello:0")
+    assert state["count"] == 1 and state["outcome"] == "failed" and state["last_run_at"]
+    assert "private" not in str(events)
+    assert any("missing" in message for _, message in events)

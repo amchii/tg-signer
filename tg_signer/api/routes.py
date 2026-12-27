@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Any
+from typing import Any, Literal
 
 from croniter import CroniterBadCronError
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
@@ -9,6 +9,7 @@ from pyrogram.types import Object
 
 from tg_signer import __version__
 from tg_signer.automation.config_io import ConfigFormatError, dump_yaml
+from tg_signer.automation.preview import preview_matches, trigger_status
 from tg_signer.config import parse_chat_id_or_username
 from tg_signer.core import UserSigner
 from tg_signer.locks import LockUnavailableError
@@ -53,6 +54,7 @@ from .schemas import (
     LoginVerification,
     LogResponse,
     PhoneLoginRequest,
+    RulePreviewRequest,
     RunOnceRequest,
     ScheduleMessagesRequest,
     SendDiceRequest,
@@ -414,6 +416,26 @@ async def validate_config_payload(
     except Exception as exc:  # noqa: BLE001
         raise _service_error(exc)
     return ConfigValidationResponse(payload=cfg.to_jsonable(), yaml_source=source)
+
+
+@api_router.post("/rules/{kind}/preview")
+async def preview_rules(
+    kind: Literal["monitor", "automation"], payload: RulePreviewRequest
+):
+    try:
+        config = validate_config(kind, payload.config)
+        return preview_matches(config, **payload.model_dump(exclude={"config"}))
+    except (ValueError, TypeError, CroniterBadCronError) as exc:
+        raise _service_error(exc) from exc
+
+
+@api_router.get("/configs/automation/{name}/triggers")
+async def automation_triggers(name: str, request: Request):
+    try:
+        entry = load_config("automation", name, _settings(request).workdir)
+        return trigger_status(entry.cfg, entry.path.parent)
+    except (OSError, ValueError) as exc:
+        raise _service_error(exc) from exc
 
 
 @api_router.get("/users", response_model=list[UserResponse])

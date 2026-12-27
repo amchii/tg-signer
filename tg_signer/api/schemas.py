@@ -233,3 +233,15 @@ class ScheduleMessagesRequest(ChatTarget):
     next_times: int = Field(default=1, ge=1, le=1_000)
     random_seconds: int = Field(default=0, ge=0)
     message_thread_id: int | None = None
+
+
+class RulePreviewRequest(ApiModel):
+    config: dict[str, Any] | str
+    chat_id: int | str
+    text: str
+    sender: int | str | None = None
+    is_self: bool = False
+    reply_to_me: bool = False
+    reply_to_message_id: int | None = None
+
+    _chat = field_validator("chat_id")(parse_chat_id_or_username)

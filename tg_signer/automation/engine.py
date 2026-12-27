@@ -199,7 +199,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             if trigger.type != "startup":
                 continue
             trigger_params = trigger.params
-            trigger_id = self._trigger_id(rule, trigger, index)
+            trigger_id = self.trigger_id(rule, trigger, index)
             self.log(
                 f"执行 startup 触发: rule={rule.id}, trigger={trigger_id}",
                 level="DEBUG",
@@ -226,7 +226,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     if trigger.type != "timer":
                         continue
                     timer_trigger = trigger
-                    trigger_id = self._trigger_id(rule, trigger, index)
+                    trigger_id = self.trigger_id(rule, trigger, index)
                     next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
                     if next_run is None:
                         # 首次见到该 trigger，计算并写入 next_run_at。
@@ -265,7 +265,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             # 未被 schedule_next 覆盖时，按 trigger 默认策略推导下一次。
                             next_run = self._compute_next_run(timer_trigger, now)
                         self.state.set_trigger_next_run(rule.id, trigger_id, next_run)
-                        self.state.set_trigger_last_run(rule.id, trigger_id, now)
                         self.state.save()
                         self.log(
                             f"timer 执行完成: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat() if next_run else 'None'}",
@@ -284,31 +283,37 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     async def _handle_message_event(self, message: Message, event_type: str) -> None:
         # 消息/编辑消息统一走“触发器匹配 -> 过滤器匹配 -> handler链”三段式流程。
         self._cache_message(message)
-        cfg = self.config
+        for rule, trigger_id in self.matching_triggers(self.config, message):
+            self.log(
+                f"{event_type}命中规则: rule={rule.id}, trigger={trigger_id}, chat={message.chat.id}",
+                level="DEBUG",
+            )
+            event = Event(
+                type=event_type,
+                chat_id=message.chat.id,
+                message=message,
+                now=get_now(),
+                trigger_id=trigger_id,
+                rule_id=rule.id,
+            )
+            await self._run_rule(rule, event)
+
+    @classmethod
+    def matching_triggers(
+        cls, cfg: AutomationConfig, message: Message
+    ) -> Iterable[tuple[RuleConfig, str]]:
+        """供实际处理和控制台模拟共用，不创建客户端、不执行动作。"""
         for rule in cfg.rules:
             if not rule.enabled:
                 continue
             for index, trigger in enumerate(rule.triggers):
                 if trigger.type != "message":
                     continue
-                if not self._match_message_trigger(trigger, message):
+                if not cls._match_message_trigger(trigger, message):
                     continue
-                if rule.filters and not self._match_filter(rule.filters, message):
+                if rule.filters and not cls._match_filter(rule.filters, message):
                     continue
-                trigger_id = self._trigger_id(rule, trigger, index)
-                self.log(
-                    f"{event_type}命中规则: rule={rule.id}, trigger={trigger_id}, chat={message.chat.id}",
-                    level="DEBUG",
-                )
-                event = Event(
-                    type=event_type,
-                    chat_id=message.chat.id,
-                    message=message,
-                    now=get_now(),
-                    trigger_id=trigger_id,
-                    rule_id=rule.id,
-                )
-                await self._run_rule(rule, event)
+                yield rule, cls.trigger_id(rule, trigger, index)
 
     def _cache_message(self, message: Message) -> None:
         message_id = message.id
@@ -336,7 +341,8 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             return messages
         return messages[-limit:]
 
-    def _trigger_id(self, rule: RuleConfig, trigger: TriggerConfig, index: int) -> str:
+    @staticmethod
+    def trigger_id(rule: RuleConfig, trigger: TriggerConfig, index: int) -> str:
         return trigger.id or f"{rule.id}:{index}"
 
     def _compute_next_run(
@@ -365,17 +371,18 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         )
         return next_dt
 
+    @classmethod
     def _match_message_trigger(
-        self, trigger: MessageTriggerConfig, message: Message
+        cls, trigger: MessageTriggerConfig, message: Message
     ) -> bool:
         trigger_params = trigger.params
         if trigger_params.chat_id or trigger_params.chat_ids:
-            if not self._match_chat(
+            if not cls._match_chat(
                 message, trigger_params.chat_id, trigger_params.chat_ids
             ):
                 return False
         if trigger_params.from_user_ids:
-            if not self._match_user(message, trigger_params.from_user_ids):
+            if not cls._match_user(message, trigger_params.from_user_ids):
                 return False
         if trigger_params.reply_to_me:
             if not message.reply_to_message:
@@ -391,12 +398,13 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 return False
         return True
 
-    def _match_filter(self, filter_cfg: FilterConfig, message: Message) -> bool:
+    @classmethod
+    def _match_filter(cls, filter_cfg: FilterConfig, message: Message) -> bool:
         if filter_cfg.chat_id or filter_cfg.chat_ids:
-            if not self._match_chat(message, filter_cfg.chat_id, filter_cfg.chat_ids):
+            if not cls._match_chat(message, filter_cfg.chat_id, filter_cfg.chat_ids):
                 return False
         if filter_cfg.from_user_ids:
-            if not self._match_user(message, filter_cfg.from_user_ids):
+            if not cls._match_user(message, filter_cfg.from_user_ids):
                 return False
         text = message.text or message.caption or ""
         rule = filter_cfg.text_rule
@@ -418,13 +426,14 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             return re.search(value, text, flags=flags) is not None
         return False
 
+    @classmethod
     def _match_user(
-        self, message: Message, from_user_ids: Iterable[Union[int, str]]
+        cls, message: Message, from_user_ids: Iterable[Union[int, str]]
     ) -> bool:
         if not message.from_user:
             return True
         normalized = {
-            self._normalize_user_id(item) for item in from_user_ids if item is not None
+            cls._normalize_user_id(item) for item in from_user_ids if item is not None
         }
         user_id = message.from_user.id
         username = message.from_user.username
@@ -436,15 +445,16 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             return True
         return False
 
-    def _normalize_user_id(self, value: Union[int, str]) -> Union[int, str]:
+    @staticmethod
+    def _normalize_user_id(value: Union[int, str]) -> Union[int, str]:
         if isinstance(value, str):
             if value in {"me", "self"}:
                 return "me"
             return value.lower().strip("@")
         return value
 
+    @staticmethod
     def _match_chat(
-        self,
         message: Message,
         chat_id: Optional[Union[int, str]],
         chat_ids: Optional[List[Union[int, str]]],
@@ -479,13 +489,17 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             worker=self,
             workdir=self.workdir,
         )
+        outcome = "completed"
         for handler_cfg in rule.handlers:
             handler = get_handler(handler_cfg.handler)
             if not handler:
-                self.log(f"未找到handler: {handler_cfg.handler}", level="WARNING")
+                outcome = "failed"
+                self.log_progress(
+                    f"未找到 handler: {handler_cfg.handler}", level="WARNING"
+                )
                 break
             try:
-                self.log(
+                self.log_progress(
                     f"执行 handler: rule={rule.id}, handler={handler_cfg.handler}",
                     level="DEBUG",
                 )
@@ -495,6 +509,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     level="DEBUG",
                 )
             except Exception as exc:  # noqa: BLE001
+                outcome = "failed"
                 self.log_progress(
                     f"规则 {rule.id} 的 handler {handler_cfg.handler} 执行失败",
                     level="ERROR",
@@ -502,8 +517,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 )
                 break
             if result in {"stop", "defer"}:
-                # stop/defer 都会中断后续 handler。
+                outcome = result
                 break
+        self.log_progress(f"规则 {rule.id} 执行结束 · {outcome}", level="DEBUG")
+        self.state.record_run(rule.id, event.trigger_id, event.now, outcome)
         self.state.set_rule_vars(rule.id, ctx.vars)
         self.state.save()
         self.log(

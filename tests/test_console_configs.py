@@ -99,3 +99,75 @@ def test_rename_signer_keeps_records_and_checks_collisions(client, api_settings)
     assert client.get("/api/v1/configs/signer/new").status_code == 200
     assert store.load_records("new", "2") == {"2026-01-02": "old"}
     assert store.load_records("old", "2") == {}
+
+
+def test_monitor_preview_uses_template_without_sending(client, telegram_server):
+    match = {
+        "chat_id": "@group",
+        "from_user_ids": ["@neo"],
+        "always_ignore_me": True,
+        "rule": "contains",
+        "rule_value": "code",
+        "send_text_search_regex": r"Code (\d+)",
+        "send_text_template": "收到 {group1}",
+        "push_via_server_chan": True,
+        "server_chan_send_key": "secret",
+        "external_forwards": [{"type": "udp", "host": "localhost", "port": 9200}],
+    }
+    path = "/api/v1/rules/monitor/preview"
+    payload = {
+        "config": {"match_cfgs": [match]},
+        "chat_id": "@group",
+        "sender": "Neo",
+        "text": "Code 1234",
+    }
+    result = client.post(path, json=payload)
+    assert result.json()[0]["reply"] == "收到 1234"
+    assert "secret" not in result.text
+    assert client.post(path, json={**payload, "is_self": True}).json() == []
+    match["send_text_search_regex"] = "["
+    assert client.post(path, json=payload).status_code == 422
+    assert not telegram_server.started
+
+
+def test_automation_preview_and_trigger_summary(client, api_settings, telegram_server):
+    rule = {
+        "id": "test",
+        "triggers": [
+            {"type": "message", "params": {"chat_id": -100, "reply_to_me": True}}
+        ],
+        "filters": {"text_rule": "regex", "text_value": "ok$"},
+        "handlers": [{"handler": "custom", "params": {"token": "sensitive"}}],
+    }
+    data = {"rules": [rule, {**rule, "id": "disabled", "enabled": False}]}
+    path = "/api/v1/rules/automation/preview"
+    payload = {
+        "config": data,
+        "chat_id": "-100",
+        "reply_to_me": True,
+        "text": "hello OK",
+    }
+    assert client.post(path, json=payload).json() == [
+        {"rule": "test", "trigger": "test:0", "handlers": ["custom"]}
+    ]
+    assert client.post(path, json={**payload, "reply_to_me": False}).json() == []
+    assert not telegram_server.started
+    assert not (api_settings.workdir / "automations").exists()
+
+    assert client.put(CONFIGS + "/demo", json=data).status_code == 200
+    state = api_settings.workdir / "automations" / "demo" / "state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "rules": {
+                    "test": {
+                        "vars": {"a": "sensitive"},
+                        "triggers": {"test:0": {"count": 3, "outcome": "stop"}},
+                    }
+                }
+            }
+        )
+    )
+    result = client.get(CONFIGS + "/demo/triggers")
+    assert result.json()[0]["count"] == 3 and result.json()[0]["outcome"] == "stop"
+    assert not result.json()[1]["enabled"] and "sensitive" not in result.text

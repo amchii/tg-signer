@@ -124,3 +124,11 @@ class RuleStateStore:
         state = self.get_trigger_state(rule_id, trigger_id)
         state["last_run_at"] = dt.isoformat() if dt else None
         self._dirty = True
+
+    def record_run(
+        self, rule_id: str, trigger_id: str, now: datetime, outcome: str
+    ) -> None:
+        self.set_trigger_last_run(rule_id, trigger_id, now)
+        state = self.get_trigger_state(rule_id, trigger_id)
+        state["outcome"] = outcome
+        state["count"] = state.get("count", 0) + 1
