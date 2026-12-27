@@ -25,7 +25,7 @@ RUN apt-get update && \
     echo ${TZ} > /etc/timezone && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir /tmp/*.whl ".[api]" && \
+RUN pip install --no-cache-dir /tmp/*.whl ".[api,yaml]" && \
     cd / && rm -rf /tmp/*.whl /tmp/tg-signer-src
 
 WORKDIR /opt/tg-signer

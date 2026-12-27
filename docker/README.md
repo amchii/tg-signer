@@ -1,7 +1,7 @@
 ## 使用预构建镜像
 
 GitHub Container Registry 每个新版本发布一个镜像 `ghcr.io/amchii/tg-signer:<tag>`，
-包含 CLI、API Server、Web 控制台和 `tgcrypto`，支持 `linux/amd64` 和 `linux/arm64`。
+包含 CLI、API Server、Web 控制台、YAML 支持和 `tgcrypto`，支持 `linux/amd64` 和 `linux/arm64`。
 只有推送 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版 Git 标签时才会更新 `latest`。
 
 以下示例请将 `<tag>` 换成实际版本号。已发布的 `0.10.0b1` 仍使用双镜像，
@@ -23,7 +23,12 @@ docker run -d --name tg-signer \
 也可以在启动容器时通过 `TG_SIGNER_API_TOKEN` 指定 Token。容器通过 `/api/v1/health/ready` 检查服务状态。
 
 容器重启或重建时复用同一挂载目录，API Server 会自动恢复之前运行中的持久任务。
-若不希望某个任务恢复，请在关闭容器前先停止该任务。一次性任务不会恢复。
+已暂停的任务在重启后保持暂停，已停止的任务和一次性任务不会恢复。
+
+控制台「设置」中保存的默认账户、日志级别和 Telegram 代理写入挂载目录下的
+`.signer/server_settings.json`。修改代理后需要重启容器。使用 `--proxy` 或
+`TG_PROXY` 时，控制台只显示生效的代理主机和端口。文件可能包含代理密码，
+请妥善保管挂载目录。自动化配置可用 JSON 或 YAML，本仓库的 GHCR 构建同时安装这两种格式的依赖。
 
 ### 运行 CLI
 
