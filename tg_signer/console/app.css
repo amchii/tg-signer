@@ -1689,3 +1689,44 @@ tbody tr:last-child td {
   #signer-form { padding: 12px; }
   .editor-footer > div { gap: 6px; }
 }
+
+/* 配置管理与通用操作栏 */
+.control-row, .config-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.config-files {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  margin-top: 16px;
+  justify-content: space-between;
+}
+.config-files button, .config-actions button { font-size: 12px; }
+.config-actions { flex-basis: 100%; gap: 16px; }
+#config-kind a { white-space: nowrap; padding: 0 8px; }
+.config-list { max-height: 55vh; overflow-y: auto; }
+.config-item { min-width: 0; gap: 6px; overflow-wrap: anywhere; }
+.config-item span:last-child { flex: none; }
+.config-sidebar, .editor-panel, .editor-wrap { min-width: 0; }
+.config-layout { align-items: start; }
+.editor-panel { grid-template-rows: auto 1fr auto; }
+.editor-wrap { height: clamp(450px, 55vh, 820px); grid-template-rows: minmax(0, 1fr); }
+.editor-wrap textarea { min-height: 0; }
+#config-status { font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 990px) {
+  .config-layout { grid-template-columns: minmax(0, 1fr); }
+  .config-sidebar { min-height: auto; padding: 14px; }
+  .config-list { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 180px; }
+  .config-item span:last-child { display: none; }
+}
+@media (max-width: 540px) {
+  .sidebar { grid-template-columns: auto minmax(0, 1fr); }
+  .nav { max-width: 100%; }
+  .field-name { width: 100%; }
+  .topbar-actions .button-primary { display: inline-flex; }
+  .topbar-actions > a { display: none; }
+  .editor-footer, .editor-header { padding: 12px; gap: 12px; }
+  .editor-footer button { padding: 0 10px; font-size: 12px; }
+}

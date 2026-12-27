@@ -1,4 +1,5 @@
-import { newChat, renderSignerForm } from "./signer-form.js";
+import { $, $$, element, errorMessage, formatTime, replaceChildren } from "./ui.js";
+import { createConfigs } from "./configs.js";
 import { createChatPicker, createRecentChatsDialog } from "./chat-picker.js";
 
 const ACTIVE_STATUSES = new Set(["starting", "running", "stopping"]);
@@ -18,81 +19,20 @@ const PAGE_META = {
   configs: ["配置", "CONFIGS"],
   activity: ["运行信息", "RUNTIME"],
 };
-const CONFIG_TEMPLATES = {
-  signer: {
-    _version: 3,
-    chats: [],
-    sign_at: "0 6 * * *",
-    random_seconds: 0,
-    sign_interval: 1,
-  },
-  monitor: { match_cfgs: [] },
-};
-
+let dialogRequest = 0;
 const state = {
   token: "",
   authenticated: false,
   page: "overview",
   taskFilter: "all",
   tasks: [],
-  configs: { signer: [], monitor: [] },
+  configs: { signer: [], monitor: [], automation: [] },
   configKind: "signer",
-  selectedConfig: null,
-  discovery: null,
-  signerMode: "form",
-  originalConfigText: "",
   records: [],
   users: [],
   logs: [],
   selectedLog: "signer.log",
 };
-
-const $ = (selector, root = document) => root.querySelector(selector);
-const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-
-function element(tag, attributes = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attributes)) {
-    if (name === "className") {
-      node.className = value;
-    } else if (name === "dataset") {
-      Object.assign(node.dataset, value);
-    } else if (name === "disabled") {
-      node.disabled = value;
-    } else if (name.startsWith("on") && typeof value === "function") {
-      node.addEventListener(name.slice(2).toLowerCase(), value);
-    } else if (value !== undefined && value !== null) {
-      node.setAttribute(name, String(value));
-    }
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined) continue;
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return node;
-}
-
-function replaceChildren(target, children) {
-  target.replaceChildren(...children);
-}
-
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function formatTime(value) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(date);
-}
 
 function setUpdated() {
   $("#last-updated").textContent = `更新于 ${new Intl.DateTimeFormat("zh-CN", {
@@ -151,7 +91,7 @@ async function api(path, options = {}) {
   headers.set("Accept", "application/json");
   headers.set("Authorization", `Bearer ${token}`);
   let body = options.body;
-  if (body !== undefined && !(body instanceof FormData) && typeof body !== "string") {
+  if (body !== undefined && !(body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(body);
   }
@@ -373,245 +313,28 @@ async function loadConfigNames(kind) {
   return state.configs[kind];
 }
 
+function loadAllConfigs() {
+  return Promise.all(Object.keys(state.configs).map(loadConfigNames));
+}
+
 async function refreshOverview() {
   await checkHealth();
-  const [, signerConfigs, monitorConfigs, users, accounts] = await Promise.all([
+  const [, configs, users, accounts] = await Promise.all([
     loadTasks(false),
-    loadConfigNames("signer"),
-    loadConfigNames("monitor"),
+    loadAllConfigs(),
     api("/api/v1/users"),
     api("/api/v1/accounts"),
   ]);
   $("#first-account").hidden = accounts.accounts.length > 0;
   state.users = users;
-  $("#metric-configs").textContent = String(signerConfigs.length + monitorConfigs.length);
+  $("#metric-configs").textContent = String(configs.flat().length);
   $("#metric-users").textContent = String(users.length);
   renderRecentTasks();
 }
 
 async function refreshTasks() {
-  await Promise.all([loadTasks(), loadConfigNames("signer"), loadConfigNames("monitor")]);
+  await Promise.all([loadTasks(), loadAllConfigs()]);
   updateTaskNameOptions();
-}
-
-function renderConfigList() {
-  const entries = state.configs[state.configKind];
-  const buttons = entries.map((entry) =>
-    element(
-      "button",
-      {
-        className: `config-item${state.selectedConfig === entry.name ? " is-active" : ""}`,
-        type: "button",
-        onClick: () => refreshConfigs(entry.name),
-      },
-      element("span", {}, entry.name),
-      element("span", {}, state.configKind.toUpperCase()),
-    ),
-  );
-  if (!buttons.length) {
-    buttons.push(element("p", { className: "toolbar-note" }, "暂无配置，点击“新建”开始。"));
-  }
-  replaceChildren($("#config-list"), buttons);
-}
-
-function updateEditorGutter() {
-  const lines = Math.max(1, $("#config-editor").value.split("\n").length);
-  $("#editor-gutter").textContent = Array.from({ length: lines }, (_, index) => index + 1).join("\n");
-}
-
-function updateDirtyState() {
-  const dirty = hasUnsavedConfigChanges();
-  $("#dirty-indicator").hidden = !dirty;
-  updateEditorGutter();
-}
-
-function hasUnsavedConfigChanges() {
-  return $("#config-editor").value !== state.originalConfigText || (!state.selectedConfig && Boolean($("#config-name").value));
-}
-
-function confirmDiscardConfigChanges() {
-  return !hasUnsavedConfigChanges()
-    || window.confirm("当前配置有未保存修改，确定放弃这些修改吗？");
-}
-
-function markConfigChangesDiscarded() {
-  if (!state.selectedConfig) $("#config-name").value = "";
-  state.originalConfigText = $("#config-editor").value;
-  updateDirtyState();
-}
-
-let configRequest = 0;
-// 切换页面、切换草稿或打开另一个弹窗时，之前的预填请求失效。
-let dialogRequest = 0;
-
-async function refreshConfigs(name = null) {
-  if (name && !confirmDiscardConfigChanges()) return;
-  dialogRequest++;
-  const request = ++configRequest;
-  const kind = state.configKind;
-  const layout = $(".config-layout");
-  const errorPanel = $("#config-load-error");
-  layout.inert = true;
-  $("#config-name").disabled = true;
-  errorPanel.hidden = true;
-  $(".editor-panel").hidden = true;
-  try {
-    if (!name) {
-      $("#config-list").replaceChildren();
-      const entries = await loadConfigNames(kind);
-      if (request !== configRequest) return;
-      if (!entries.length) return newConfig(false);
-      renderConfigList();
-      name = entries.find((entry) => entry.name === state.selectedConfig)?.name ?? entries[0].name;
-    }
-    const entry = await api(`/api/v1/configs/${kind}/${encodeURIComponent(name)}`);
-    if (request !== configRequest) return;
-    state.discovery = null;
-    state.selectedConfig = name;
-    $("#config-name").value = name;
-    $("#config-name").readOnly = true;
-    const text = `${JSON.stringify(entry.payload, null, 2)}\n`;
-    $("#config-editor").value = text;
-    state.originalConfigText = text;
-    $("#delete-config").disabled = false;
-    $("#config-status").textContent = entry.updated_from_old ? "已迁移为当前配置格式" : "配置已加载";
-    showEditor();
-    renderConfigList();
-  } catch (error) {
-    if (request !== configRequest) return;
-    state.selectedConfig = null;
-    state.discovery = null;
-    state.originalConfigText = "";
-    $("#config-name").value = "";
-    $("#config-editor").value = "";
-    $("#signer-form").replaceChildren();
-    if (name) renderConfigList();
-    $("strong", errorPanel).textContent = name ? `无法加载配置「${name}」` : "无法加载配置列表";
-    $("span", errorPanel).textContent = errorMessage(error);
-    errorPanel.hidden = false;
-  } finally {
-    if (request === configRequest) {
-      layout.inert = false;
-      $("#config-name").disabled = false;
-    }
-  }
-}
-
-function newConfig(confirmDiscard = true) {
-  if (confirmDiscard && !confirmDiscardConfigChanges()) return false;
-  dialogRequest++;
-  state.discovery = null;
-  state.selectedConfig = null;
-  $("#config-name").value = "";
-  $("#config-name").readOnly = false;
-  const text = `${JSON.stringify(CONFIG_TEMPLATES[state.configKind], null, 2)}\n`;
-  $("#config-editor").value = text;
-  state.originalConfigText = text;
-  $("#delete-config").disabled = true;
-  $("#config-status").textContent = "新配置尚未保存";
-  showEditor();
-  renderConfigList();
-  $("#config-name").focus();
-  return true;
-}
-
-function parseConfigEditor() {
-  try {
-    const payload = JSON.parse($("#config-editor").value);
-    if (!payload || Array.isArray(payload) || typeof payload !== "object") {
-      throw new Error("配置顶层必须是 JSON 对象");
-    }
-    return payload;
-  } catch (error) {
-    throw new Error(`JSON 解析失败：${errorMessage(error)}`);
-  }
-}
-
-function writeDraft(config) {
-  $("#config-editor").value = JSON.stringify(config, null, 2) + "\n";
-  updateDirtyState();
-}
-
-function showEditor(mode = state.signerMode) {
-  const signer = state.configKind === "signer";
-  const visual = signer && mode === "form";
-  if (visual) {
-    const config = parseConfigEditor();
-    if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
-      throw new Error("请检查 JSON 中的 chats 和 actions 列表");
-    }
-    renderSignerForm($("#signer-form"), config, { element, changed: writeDraft, pick: addChat });
-  }
-  if (signer) state.signerMode = mode;
-  $("#config-load-error").hidden = true;
-  $(".editor-panel").hidden = false;
-  $("#editor-mode").hidden = $("#run-config").hidden = $("#start-config").hidden = !signer;
-  $("#form-mode").classList.toggle("is-active", visual);
-  $("#json-mode").classList.toggle("is-active", !visual);
-  $("#signer-form").hidden = !visual;
-  $(".editor-wrap").hidden = visual;
-  updateDirtyState();
-}
-
-async function validateCurrentConfig() {
-  const name = $("#config-name").value.trim();
-  if (!name) throw new Error("请输入配置名称");
-  const payload = parseConfigEditor();
-  if (!$("#signer-form").hidden) {
-    if (!payload.chats.length) throw new Error("请至少添加一个签到对话");
-    if (payload.chats.some((chat) => !chat.actions.length)) throw new Error("请为每个对话添加签到动作");
-    const invalid = $("#signer-form :invalid");
-    if (invalid) {
-      invalid.reportValidity();
-      throw new Error("请检查" + invalid.getAttribute("aria-label"));
-    }
-  }
-  await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}/validate`, {
-    method: "POST",
-    body: payload,
-  });
-  $("#config-status").textContent = "配置校验通过";
-  return { name, payload };
-}
-
-async function saveCurrentConfig() {
-  try {
-    const { name, payload } = await validateCurrentConfig();
-    if (!state.selectedConfig && state.configs[state.configKind].some((entry) => entry.name === name)
-      && !confirm(`已存在配置 ${name}，确定覆盖吗？`)) return;
-    const entry = await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`, {
-      method: "PUT",
-      body: payload,
-    });
-    state.selectedConfig = name;
-    const text = `${JSON.stringify(entry.payload, null, 2)}\n`;
-    $("#config-editor").value = text;
-    state.originalConfigText = text;
-    $("#config-name").readOnly = true;
-    $("#delete-config").disabled = false;
-    $("#config-status").textContent = "配置已保存";
-    showEditor();
-    await loadConfigNames(state.configKind);
-    renderConfigList();
-    toast(`配置 ${name} 已保存`);
-    return name;
-  } catch (error) {
-    $("#config-status").textContent = errorMessage(error);
-    toast(errorMessage(error), true);
-  }
-}
-
-async function deleteCurrentConfig() {
-  const name = state.selectedConfig;
-  if (!name || !window.confirm(`确定删除 ${state.configKind}/${name}？此操作不可撤销。`)) return;
-  try {
-    await api(`/api/v1/configs/${state.configKind}/${encodeURIComponent(name)}`, { method: "DELETE" });
-    toast(`配置 ${name} 已删除`);
-    state.selectedConfig = null;
-    await refreshConfigs();
-  } catch (error) {
-    toast(errorMessage(error), true);
-  }
 }
 
 function flattenRecords() {
@@ -796,7 +519,7 @@ async function refreshPage() {
     if (state.page === "overview") await refreshOverview();
     if (state.page === "tasks") await refreshTasks();
     if (state.page === "accounts") await refreshAccounts();
-    if (state.page === "configs") await refreshConfigs();
+    if (state.page === "configs") await configs.refresh(state.configKind);
     if (state.page === "activity") await refreshActivity();
     setUpdated();
   } catch (error) {
@@ -819,11 +542,11 @@ async function followAddress(initial = false) {
   const changed = hash !== currentHash;
   if (changed) {
     const loginPending = loginDialog.open && $("#submit-login").disabled;
-    if (loginPending || (state.page === "configs" && !confirmDiscardConfigChanges())) {
+    if (loginPending || (state.page === "configs" && !configs.confirmDiscard())) {
       history.go(historyIndex - index);
       return;
     }
-    if (state.page === "configs") markConfigChangesDiscarded();
+    if (state.page === "configs") configs.leave();
     dialogRequest++;
     $$("dialog[open]").forEach((dialog) => dialog.close());
   }
@@ -849,7 +572,6 @@ async function followAddress(initial = false) {
     if (samePage) return renderTaskTable();
   } else if (page === "configs") {
     const kind = tab || "signer";
-    if (kind !== state.configKind) state.selectedConfig = null;
     state.configKind = kind;
   } else if (page === "activity") {
     const panel = `activity-${tab || "records"}`;
@@ -877,9 +599,7 @@ function updateTaskNameOptions() {
     $("#task-name-options"),
     entries.map((entry) => element("option", { value: entry.name })),
   );
-  $("#task-name-help").textContent = kind === "automation"
-    ? "Automation 配置名需手动输入。"
-    : entries.length
+  $("#task-name-help").textContent = entries.length
       ? `可选择 ${entries.length} 个已有配置。`
       : "暂无已有配置，也可以手动输入名称。";
 }
@@ -1114,25 +834,7 @@ function populateAccounts(select, { accounts, fixed, default_account: defaultAcc
 
 const pickChat = createChatPicker({ $, api, element, populateAccounts, folderOptions });
 
-async function addChat(index) {
-  const request = ++dialogRequest;
-  try {
-    const accounts = await api("/api/v1/accounts");
-    if (request !== dialogRequest) return;
-    const config = parseConfigEditor();
-    await pickChat(accounts, state.discovery?.account, (target, discovery) => {
-      state.discovery = discovery;
-      if (index === undefined) config.chats.push(newChat(target));
-      else Object.assign(config.chats[index], target);
-      writeDraft(config);
-      showEditor();
-      const cards = $$(".signer-chat");
-      cards[index ?? cards.length - 1].scrollIntoView({ block: "nearest" });
-    });
-  } catch (error) {
-    if (request === dialogRequest) toast(error.message, true);
-  }
-}
+const configs = createConfigs({ api, toast, pickChat, openTaskDialog, loadConfigNames, loadAllConfigs });
 
 async function loadAccounts(discovery, request) {
   const select = $("#task-account");
@@ -1148,7 +850,7 @@ async function loadAccounts(discovery, request) {
       $("#account-help").textContent = "请先在「账户」添加 Telegram 账户。";
     } else if (discovery && data.accounts.includes(discovery.account)) {
       select.value = discovery.account;
-    } else if (discovery) {
+    } else if (discovery?.account) {
       $("#account-help").textContent = `原账户「${discovery.account}」不可用，请确认当前账户。`;
       if (!data.fixed) {
         select.options.add(new Option("请重新选择账户", ""), 0);
@@ -1165,15 +867,6 @@ async function loadAccounts(discovery, request) {
   }
 }
 
-async function launchConfig(oneShot) {
-  let name = state.selectedConfig;
-  if (!name || hasUnsavedConfigChanges()) {
-    if (!confirm("启动前需要保存当前配置，保存并继续吗？")) return;
-    name = await saveCurrentConfig();
-  }
-  if (name) await openTaskDialog(oneShot, name, state.discovery);
-}
-
 async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   const request = ++dialogRequest;
   $("#task-form").reset();
@@ -1181,7 +874,7 @@ async function openTaskDialog(oneShot = false, name = "", discovery = null) {
   $("#task-kind").value = discovery?.kind ?? "signer";
   $("#task-form-error").textContent = "";
   try {
-    await Promise.all([loadAccounts(discovery, request), loadConfigNames("signer"), loadConfigNames("monitor")]);
+    await Promise.all([loadAccounts(discovery, request), loadAllConfigs()]);
   } catch (error) {
     if (request === dialogRequest) toast(errorMessage(error), true);
   }
@@ -1252,7 +945,7 @@ function bindEvents() {
   $("#task-log-refresh").onclick = () => loadTaskLog();
   window.addEventListener("hashchange", () => followAddress());
   $("#refresh-page").addEventListener("click", () => {
-    if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
+    if (state.page === "configs" && !configs.confirmDiscard()) return;
     refreshPage();
   });
   $("#quick-start").addEventListener("click", () => openTaskDialog(false));
@@ -1269,36 +962,13 @@ function bindEvents() {
   $("#cancel-task-dialog").addEventListener("click", () => $("#task-dialog").close());
   $("#task-mode").addEventListener("change", updateTaskForm);
   $("#task-kind").addEventListener("change", updateTaskNameOptions);
-  $("#config-name").addEventListener("input", updateDirtyState);
-  $("#form-mode").onclick = () => {
-    try { showEditor("form"); } catch (error) { toast(error.message, true); }
-  };
-  $("#json-mode").onclick = () => showEditor("json");
-  $("#run-config").onclick = () => launchConfig(true);
-  $("#start-config").onclick = () => launchConfig(false);
-  $("#new-config").addEventListener("click", () => newConfig());
-  $("#config-editor").addEventListener("input", updateDirtyState);
-  $("#config-editor").addEventListener("scroll", (event) => {
-    $("#editor-gutter").scrollTop = event.target.scrollTop;
-  });
-  $("#validate-config").addEventListener("click", async () => {
-    try {
-      await validateCurrentConfig();
-      toast("配置校验通过");
-    } catch (error) {
-      $("#config-status").textContent = errorMessage(error);
-      toast(errorMessage(error), true);
-    }
-  });
-  $("#save-config").addEventListener("click", saveCurrentConfig);
-  $("#delete-config").addEventListener("click", deleteCurrentConfig);
   $("#log-name").addEventListener("change", (event) => {
     state.selectedLog = event.target.value;
     loadSelectedLog();
   });
   $("#change-token").addEventListener("click", () => {
-    if (state.page === "configs" && !confirmDiscardConfigChanges()) return;
-    if (state.page === "configs") markConfigChangesDiscarded();
+    if (state.page === "configs" && !configs.confirmDiscard()) return;
+    if (state.page === "configs") configs.leave();
     clearSavedToken();
     state.token = "";
     showAuth();
@@ -1320,7 +990,7 @@ function bindEvents() {
     }
   });
   window.addEventListener("beforeunload", (event) => {
-    if (!hasUnsavedConfigChanges()) return;
+    if (!configs.dirty()) return;
     event.preventDefault();
     event.returnValue = "";
   });

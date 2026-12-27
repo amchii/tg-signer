@@ -104,7 +104,7 @@
             <article class="metric-card">
               <span class="metric-label">可用配置</span>
               <strong id="metric-configs">—</strong>
-              <small>签到与监控配置</small>
+              <small>签到、监控与自动化配置</small>
             </article>
             <article class="metric-card">
               <span class="metric-label">缓存用户</span>
@@ -208,9 +208,16 @@
               <div class="segmented segmented-fill" id="config-kind">
                 <a class="is-active" href="#/configs">签到</a>
                 <a href="#/configs/monitor">监控</a>
+                <a href="#/configs/automation">自动化</a>
               </div>
               <div class="config-list" id="config-list"></div>
-              <p class="config-note">Automation 配置支持 JSON/YAML，请继续通过 CLI 管理；任务可在控制台启动。</p>
+              <div class="config-files">
+                <button type="button" class="text-button" id="import-config">导入配置</button>
+                <button type="button" class="text-button" id="backup-configs">全部备份</button>
+                <button type="button" class="text-button" id="restore-configs">恢复备份</button>
+                <input type="file" id="config-file" hidden accept=".json,.yaml,.yml">
+              </div>
+              <p class="config-note" id="config-note"></p>
             </aside>
 
             <div class="panel empty-state" id="config-load-error" role="alert" hidden>
@@ -227,16 +234,22 @@
                 <div class="segmented" id="editor-mode" aria-label="编辑方式">
                   <button type="button" id="form-mode">表单</button>
                   <button type="button" id="json-mode">JSON</button>
+                  <button type="button" id="yaml-mode">YAML</button>
                 </div>
-                <span class="dirty-indicator" id="dirty-indicator" hidden>有未保存修改</span>
+                <div class="control-row config-actions">
+                  <button type="button" class="text-button" id="rename-config">重命名</button>
+                  <button type="button" class="text-button" id="copy-config">复制为新配置</button>
+                  <button type="button" class="text-button" id="export-config">导出</button>
+                  <span class="dirty-indicator" id="dirty-indicator" hidden>有未保存修改</span>
+                </div>
               </div>
               <div id="signer-form" hidden></div>
               <div class="editor-wrap">
                 <div class="editor-gutter" aria-hidden="true" id="editor-gutter">1</div>
-                <textarea id="config-editor" spellcheck="false" aria-label="JSON 配置内容" placeholder="选择配置，或新建一个配置"></textarea>
+                <textarea id="config-editor" wrap="off" spellcheck="false" aria-label="JSON 配置内容" placeholder="选择配置，或新建一个配置"></textarea>
               </div>
               <div class="editor-footer">
-                <span id="config-status">请选择一个配置</span>
+                <span id="config-status" role="status">请选择一个配置</span>
                 <div>
                   <button class="button button-danger-text" id="delete-config" type="button" disabled>删除</button>
                   <button class="button button-secondary" id="validate-config" type="button">校验</button>
@@ -444,9 +457,9 @@
             <div class="field">
               <label for="task-kind">任务类型</label>
               <select id="task-kind">
-                <option value="signer">Signer</option>
-                <option value="monitor">Monitor</option>
-                <option value="automation">Automation</option>
+                <option value="signer">签到 · Signer</option>
+                <option value="monitor">监控 · Monitor</option>
+                <option value="automation">自动化 · Automation</option>
               </select>
             </div>
           </div>
@@ -454,7 +467,7 @@
             <label for="task-name">配置名称</label>
             <input id="task-name" list="task-name-options" required autocomplete="off" placeholder="输入或选择配置名称" aria-describedby="task-name-help">
             <datalist id="task-name-options"></datalist>
-            <small id="task-name-help">Signer 与 Monitor 会列出已有配置。</small>
+            <small id="task-name-help">从已有配置中选择或输入名称。</small>
           </div>
           <div class="field-row">
             <div class="field">
