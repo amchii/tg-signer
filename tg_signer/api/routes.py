@@ -1,6 +1,5 @@
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 from croniter import CroniterBadCronError
@@ -9,6 +8,7 @@ from pyrogram import errors
 from pyrogram.types import Object
 
 from tg_signer import __version__
+from tg_signer.automation.config_io import ConfigFormatError, dump_yaml
 from tg_signer.config import parse_chat_id_or_username
 from tg_signer.core import UserSigner
 from tg_signer.locks import LockUnavailableError
@@ -26,6 +26,7 @@ from tg_signer.services import (
     load_recent_chats,
     load_sign_records,
     load_user_infos,
+    rename_config,
     save_config,
     validate_config,
     validate_resource_name,
@@ -43,6 +44,7 @@ from .schemas import (
     AccountListResponse,
     AccountRequest,
     ChatRefreshRequest,
+    ConfigRenameRequest,
     ConfigResponse,
     ConfigSummary,
     ConfigValidationResponse,
@@ -92,6 +94,10 @@ def _task_response(task: ManagedTask) -> TaskResponse:
 
 
 def _service_error(exc: Exception) -> ApiError:
+    if isinstance(exc, ConfigFormatError):
+        return ApiError(422, "invalid_config", str(exc))
+    if isinstance(exc, FileExistsError):
+        return ApiError(409, "name_taken", "目标名称已有配置、目录或签到记录")
     if isinstance(exc, CroniterBadCronError):
         return ApiError(422, "invalid_schedule", "请检查签到时间或 Cron 表达式")
     if isinstance(exc, FileNotFoundError):
@@ -336,6 +342,7 @@ async def get_config(kind: ConfigKind, name: str, request: Request):
         kind=kind,
         name=entry.name,
         payload=entry.payload,
+        yaml_source=entry.yaml_source,
         updated_from_old=entry.updated_from_old,
     )
 
@@ -345,10 +352,10 @@ async def put_config(
     kind: ConfigKind,
     name: str,
     request: Request,
-    payload: dict[str, Any] = Body(),
+    payload: dict[str, Any] | str = Body(),
 ):
     manager = _manager(request)
-    if await manager.has_active_config(kind, name):
+    if await manager.has_active_config(kind, name.strip()):
         raise ApiError(409, "config_in_use", "运行中的任务不能修改配置")
     try:
         entry = save_config(kind, name, payload, _settings(request).workdir)
@@ -358,14 +365,30 @@ async def put_config(
         kind=kind,
         name=entry.name,
         payload=entry.payload,
+        yaml_source=entry.yaml_source,
         updated_from_old=False,
     )
+
+
+@api_router.post("/configs/{kind}/{name}/rename", status_code=204)
+async def rename_task_config(
+    kind: ConfigKind, name: str, payload: ConfigRenameRequest, request: Request
+):
+    manager = _manager(request)
+    if await manager.has_active_config(
+        kind, name.strip()
+    ) or await manager.has_active_config(kind, payload.name):
+        raise ApiError(409, "config_in_use", "请先停止使用此配置的任务")
+    try:
+        rename_config(kind, name, payload.name, _settings(request).workdir)
+    except (OSError, ValueError) as exc:
+        raise _service_error(exc) from exc
 
 
 @api_router.delete("/configs/{kind}/{name}", status_code=204)
 async def remove_config(kind: ConfigKind, name: str, request: Request) -> Response:
     manager = _manager(request)
-    if await manager.has_active_config(kind, name):
+    if await manager.has_active_config(kind, name.strip()):
         raise ApiError(409, "config_in_use", "运行中的任务不能删除配置")
     try:
         delete_config(kind, name, _settings(request).workdir)
@@ -381,14 +404,16 @@ async def remove_config(kind: ConfigKind, name: str, request: Request) -> Respon
 async def validate_config_payload(
     kind: ConfigKind,
     name: str,
-    payload: dict[str, Any] = Body(),
+    payload: dict[str, Any] | str = Body(),
+    yaml: bool = False,
 ):
     try:
         validate_resource_name(name)
         cfg = validate_config(kind, payload)
+        source = dump_yaml(cfg.to_jsonable()) if yaml and kind == "automation" else None
     except Exception as exc:  # noqa: BLE001
         raise _service_error(exc)
-    return ConfigValidationResponse(payload=cfg.to_jsonable())
+    return ConfigValidationResponse(payload=cfg.to_jsonable(), yaml_source=source)
 
 
 @api_router.get("/users", response_model=list[UserResponse])
@@ -461,17 +486,10 @@ async def tasks(request: Request):
 async def start_task(payload: TaskCreateRequest, request: Request):
     settings = _settings(request)
     account = _account(payload.account, settings)
-    if payload.kind in {"signer", "monitor"}:
-        try:
-            load_config(payload.kind, payload.task_name, settings.workdir)
-        except Exception as exc:  # noqa: BLE001
-            raise _service_error(exc)
-    elif payload.kind == "automation":
-        root = Path(settings.workdir) / "automations" / payload.task_name
-        if not any(
-            (root / f"config.{suffix}").is_file() for suffix in ("json", "yaml", "yml")
-        ):
-            raise ApiError(404, "config_not_found", "Automation 配置不存在")
+    try:
+        load_config(payload.kind, payload.task_name, settings.workdir)
+    except Exception as exc:  # noqa: BLE001
+        raise _service_error(exc) from exc
     try:
         task = await _manager(request).start(
             TaskSpec(

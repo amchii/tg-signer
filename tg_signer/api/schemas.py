@@ -90,11 +90,19 @@ class ConfigSummary(ApiModel):
 class ConfigResponse(ConfigSummary):
     payload: dict[str, Any]
     updated_from_old: bool = False
+    yaml_source: str | None = None
+
+
+class ConfigRenameRequest(ApiModel):
+    name: str
+
+    _name = field_validator("name")(validate_resource_name)
 
 
 class ConfigValidationResponse(ApiModel):
     valid: bool = True
     payload: dict[str, Any]
+    yaml_source: str | None = None
 
 
 class UserResponse(ApiModel):

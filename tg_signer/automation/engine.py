@@ -1,12 +1,11 @@
 import asyncio
-import json
 import logging
 import random
 import re
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Iterable, List, Optional, Union
 
 from croniter import CroniterBadCronError, croniter
 from pyrogram import filters
@@ -24,6 +23,7 @@ from tg_signer.config import (
 )
 from tg_signer.core import BaseUserWorker, get_now
 
+from .config_io import automation_path, read_automation
 from .handlers import (
     get_handler,
     list_handlers,
@@ -69,46 +69,17 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     def handlers_dir(self) -> Path:
         return self.workdir / "handlers"
 
-    def _config_candidates(self) -> List[Path]:
-        # JSON 优先，其次 YAML，符合当前产品决策。
-        return [
-            self.task_dir / "config.json",
-            self.task_dir / "config.yaml",
-            self.task_dir / "config.yml",
-        ]
-
-    def _resolve_config_file(self) -> Path:
-        # 返回第一个存在的配置文件；若都不存在，则返回默认 JSON 路径。
-        for path in self._config_candidates():
-            if path.exists():
-                return path
-        return self._config_candidates()[0]
-
-    def _read_config_payload(self, path: Path) -> Dict[str, object]:
-        if path.suffix in {".yml", ".yaml"}:
-            try:
-                import yaml  # type: ignore
-            except ModuleNotFoundError as exc:
-                raise ValueError("未安装pyyaml，无法读取YAML配置") from exc
-            with open(path, "r", encoding="utf-8") as fp:
-                payload = yaml.safe_load(fp) or {}
-            if not isinstance(payload, dict):
-                raise ValueError("YAML配置必须是字典结构")
-            return payload
-        with open(path, "r", encoding="utf-8") as fp:
-            return json.load(fp)
-
     def load_config(
         self, cfg_cls: Optional[type[AutomationConfig]] = None
     ) -> AutomationConfig:  # type: ignore[override]
         cfg_cls = cfg_cls or self.cfg_cls
-        config_path = self._resolve_config_file()
+        config_path = automation_path(self.task_dir)
         self.log(f"读取自动化配置: {config_path}", level="DEBUG")
         if not config_path.exists():
             self.log("配置文件不存在，生成模板配置", level="INFO")
             config = self.reconfig()
         else:
-            payload = self._read_config_payload(config_path)
+            payload, _ = read_automation(config_path)
             loaded = cfg_cls.load(payload)
             if loaded is None:
                 raise ValueError(f"无法解析配置: {config_path}")
@@ -127,7 +98,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         return config
 
     def export(self):  # type: ignore[override]
-        config_path = self._resolve_config_file()
+        config_path = automation_path(self.task_dir)
         if not config_path.exists():
             raise FileNotFoundError(f"配置不存在: {config_path}")
         with open(config_path, "r", encoding="utf-8") as fp:

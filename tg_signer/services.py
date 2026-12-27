@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from collections import deque
@@ -10,9 +11,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional
 
-from pydantic import BaseModel, Field
+from croniter import croniter
+from pydantic import BaseModel, Field, ValidationError
 
+from tg_signer.automation.config_io import (
+    ConfigFormatError,
+    automation_path,
+    dump_yaml,
+    parse_yaml,
+    read_automation,
+)
 from tg_signer.config import (
+    AutomationConfig,
     BaseJSONConfig,
     MonitorConfig,
     SignConfigV3,
@@ -20,11 +30,12 @@ from tg_signer.config import (
 )
 from tg_signer.sign_record_store import SignRecordStore
 
-ConfigKind = Literal["signer", "monitor"]
+ConfigKind = Literal["signer", "monitor", "automation"]
 
 CONFIG_META: dict[ConfigKind, tuple[str, type[BaseJSONConfig]]] = {
     "signer": ("signs", SignConfigV3),
     "monitor": ("monitors", MonitorConfig),
+    "automation": ("automations", AutomationConfig),
 }
 MAX_LOG_TAIL = 2_000
 MAX_RUN_LOG_TAIL = 500
@@ -37,6 +48,7 @@ class ConfigEntry:
     updated_from_old: bool
     payload: dict[str, Any]
     cfg: BaseJSONConfig
+    yaml_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +103,13 @@ def config_root(kind: ConfigKind, workdir: Path | str) -> Path:
 def config_path(kind: ConfigKind, name: str, workdir: Path | str) -> Path:
     safe_name = validate_resource_name(name)
     root = config_root(kind, workdir)
-    return _ensure_within(root / safe_name / "config.json", root)
+    directory = root / safe_name
+    path = (
+        automation_path(directory)
+        if kind == "automation"
+        else directory / "config.json"
+    )
+    return _ensure_within(path, root)
 
 
 def list_accounts(session_dir: Path) -> list[str]:
@@ -119,13 +137,21 @@ def list_task_names(kind: ConfigKind, workdir: Path | str) -> list[str]:
     return sorted(
         path.name
         for path in root.iterdir()
-        if path.is_dir() and (path / "config.json").is_file()
+        if path.is_dir()
+        and not path.is_symlink()
+        and (
+            automation_path(path) if kind == "automation" else path / "config.json"
+        ).is_file()
     )
 
 
 def _atomic_json_write(
     path: Path, payload: dict[str, Any] | list[dict[str, Any]]
 ) -> None:
+    _atomic_text_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _atomic_text_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
     try:
@@ -138,8 +164,7 @@ def _atomic_json_write(
             delete=False,
         ) as file_obj:
             temp_path = Path(file_obj.name)
-            json.dump(payload, file_obj, ensure_ascii=False, indent=2)
-            file_obj.write("\n")
+            file_obj.write(text)
             file_obj.flush()
             os.fsync(file_obj.fileno())
         os.replace(temp_path, path)
@@ -247,8 +272,11 @@ def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry
     path = config_path(kind, name, workdir)
     if not path.is_file():
         raise FileNotFoundError(f"配置不存在: {kind}/{name}")
-    with path.open("r", encoding="utf-8") as file_obj:
-        raw = json.load(file_obj)
+    yaml_source = None
+    if kind == "automation":
+        raw, yaml_source = read_automation(path)
+    else:
+        raw = json.loads(path.read_text(encoding="utf-8"))
     cfg_cls = CONFIG_META[kind][1]
     loaded = cfg_cls.load(raw)
     if loaded is None:
@@ -262,7 +290,29 @@ def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry
         updated_from_old=from_old,
         payload=cfg.to_jsonable(),
         cfg=cfg,
+        yaml_source=yaml_source,
     )
+
+
+def _check_patterns(config: BaseJSONConfig) -> None:
+    try:
+        if isinstance(config, MonitorConfig):
+            for item in config.match_cfgs:
+                if item.rule != "all" and item.rule_value is None:
+                    raise ConfigFormatError("请填写监控匹配值")
+                if item.rule == "regex":
+                    re.compile(item.rule_value)
+                if item.send_text_search_regex:
+                    re.compile(item.send_text_search_regex)
+        if isinstance(config, AutomationConfig):
+            for rule in config.rules:
+                if rule.filters and rule.filters.text_rule == "regex":
+                    re.compile(rule.filters.text_value or "")
+                for trigger in rule.triggers:
+                    if trigger.type == "timer" and trigger.params.cron:
+                        croniter(trigger.params.cron)
+    except re.error as exc:
+        raise ConfigFormatError(f"请检查正则表达式（{exc.msg}）") from exc
 
 
 def validate_config(
@@ -274,13 +324,27 @@ def validate_config(
         if not isinstance(content, cfg_cls):
             raise ValueError(f"配置类型与 {kind} 不匹配")
         return content
-    data = json.loads(content) if isinstance(content, str) else content
+    data = content
+    if isinstance(content, str):
+        data = parse_yaml(content) if kind == "automation" else json.loads(content)
+    if kind == "automation" and (not isinstance(data, dict) or "rules" not in data):
+        raise ConfigFormatError("自动化配置需要 rules 列表")
     loaded = cfg_cls.load(data)
     if loaded is None:
+        # load 负责历史格式兼容，失败时再由当前模型给出具体字段。
+        try:
+            cfg_cls.model_validate(data)
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]
+            location = ".".join(map(str, error["loc"]))
+            raise ConfigFormatError(
+                f"请检查配置字段 {location}（{error['type']}）"
+            ) from exc
         raise ValueError("配置校验失败")
     config = loaded[0]
     if isinstance(config, SignConfigV3):
         parse_sign_schedule(config.sign_at)
+    _check_patterns(config)
     return config
 
 
@@ -292,20 +356,57 @@ def save_config(
 ) -> ConfigEntry:
     cfg = validate_config(kind, content)
     path = config_path(kind, name, workdir)
-    _atomic_json_write(path, cfg.to_jsonable())
+    # 新配置按提交格式保存；编辑已有配置保持文件名和读取优先级。
+    yaml_source = None
+    if kind == "automation" and isinstance(content, str) and not path.exists():
+        path = path.with_suffix(".yaml")
+    if path.suffix in (".yaml", ".yml"):
+        yaml_source = (
+            content if isinstance(content, str) else dump_yaml(cfg.to_jsonable())
+        )
+        _atomic_text_write(path, yaml_source)
+    else:
+        _atomic_json_write(path, cfg.to_jsonable())
     return ConfigEntry(
         name=validate_resource_name(name),
         path=path,
+        yaml_source=yaml_source,
         updated_from_old=False,
         payload=cfg.to_jsonable(),
         cfg=cfg,
     )
 
 
+def rename_config(
+    kind: ConfigKind, name: str, new_name: str, workdir: Path | str
+) -> None:
+    root = config_root(kind, workdir)
+    source = root / validate_resource_name(name)
+    target = root / validate_resource_name(new_name)
+    if source.is_symlink() or not config_path(kind, name, workdir).is_file():
+        raise FileNotFoundError(name)
+    if target.exists():
+        raise FileExistsError(new_name)
+    # 目录中还可能有自动化状态和旧版签到记录，需一同移动。
+    if kind == "signer":
+        SignRecordStore(workdir).rename_task(source, target)
+    else:
+        source.rename(target)
+
+
 def delete_config(kind: ConfigKind, name: str, workdir: Path | str) -> None:
     path = config_path(kind, name, workdir)
     if not path.is_file():
         raise FileNotFoundError(f"配置不存在: {kind}/{name}")
+    if (
+        kind == "automation"
+        and sum(
+            (path.parent / file).is_file()
+            for file in ("config.json", "config.yaml", "config.yml")
+        )
+        > 1
+    ):
+        raise ConfigFormatError("目录内有多份自动化配置，请先在服务端确认要保留的文件")
     path.unlink()
     try:
         path.parent.rmdir()

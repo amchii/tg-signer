@@ -158,6 +158,23 @@ class SignRecordStore:
             )
             conn.commit()
 
+    def rename_task(self, source: Path, target: Path) -> None:
+        old, new = source.name, target.name
+        with self._connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM sign_records WHERE task_name=? LIMIT 1", (new,)
+            ).fetchone():
+                raise FileExistsError(new)
+            conn.execute(
+                "UPDATE sign_records SET task_name=? WHERE task_name=?", (new, old)
+            )
+            source.rename(target)
+            try:
+                conn.commit()
+            except sqlite3.Error:
+                target.rename(source)
+                raise
+
     def has_records(self, task_name: str, user_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute(
