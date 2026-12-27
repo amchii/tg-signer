@@ -36,6 +36,8 @@ Enable the API Server:
 
 ```sh
 pip install "tg-signer[api]"
+# To edit YAML automation configs in the console
+pip install "tg-signer[api,yaml]"
 ```
 
 ### Docker
@@ -174,8 +176,8 @@ session string. Submit credentials only to a trusted local server or over HTTPS.
 You can check authorization, sign in again or log out (revoking that session).
 Stop tasks using the session before replacing it or logging out. In file mode you can also run
 `tg-signer login` using the same session directory.
-The server never prompts for input. For AI tasks,
-set `OPENAI_API_KEY` or run `tg-signer llm-config` before starting the task.
+The server never prompts for input. Before starting an AI task, use Settings → AI,
+set `OPENAI_API_KEY` or run `tg-signer llm-config`.
 Revoked authorization stops the run without replaying completed actions.
 
 - File mode stores each Telegram session in `<account>.session` only.
@@ -249,8 +251,8 @@ sign in again first. History excludes message bodies, session credentials and tr
 Open the check-in log from the overview or the runtime logs tab. `signer.log`
 shows managed check-in progress, including the account, task, chat, action type,
 failures, totals and next run time. `tasks.log` shows lifecycle events. Each
-stream keeps 2,000 entries in memory until restart. The console displays the
-latest 500 and refreshes every four seconds by default. Standalone CLI logs,
+stream keeps 2,000 entries in memory until restart. The console shows these entries
+and refreshes every four seconds by default. Standalone CLI logs,
 message bodies, action parameters and tracebacks stay local.
 
 `server start` and `server run-once` accept an optional `--from-folder` name or ID. Each explicit
@@ -292,18 +294,77 @@ cron expression, select a chat and enter the message. Each chat can have a topic
 deletion delay, action interval and an ordered list of actions. Save, choose a
 one-shot run or a persistent task, then confirm the account, configuration and
 folder. **One-shot runs send real messages.** You can switch between the form and
-JSON for Signer. Monitor configuration uses JSON.
+JSON. Preview the next five times in the server time zone, excluding random delays.
 
-The console also lets you stop tasks and view check-in records, cached user data
-and logs. By default, the console keeps the token in the current tab's
+#### Using the console
+
+| Page | What you can do |
+| --- | --- |
+| Overview | Check today's successful and failed chat attempts and the next scheduled task. Select a metric to open its list. |
+| Tasks | Filter by status, account, type or name. Select tasks to pause, resume, stop or restart together. Start a configuration on multiple accounts with an optional common folder name. |
+| Configs | Edit Signer, Monitor and Automation in a form or as JSON. Validate, copy, rename, import and export configurations. Renaming moves check-in records or automation state and keeps the original name in finished run history. |
+| Message tools | Send text or Dice, look up members, administrators and topics, and create or list native Telegram scheduled messages. Confirm before sending or scheduling. Telegram delivers scheduled messages even when the service is offline. |
+| Runtime | Browse the check-in calendar, filter by task, user and date, page through records and export all matches as CSV. View or clear cached users. Search and download global or per-run logs by text and severity. |
+| Settings | Configure AI, the default account, log level and Telegram proxy. Check the server time zone and directories or rotate a file-backed API token. |
+
+##### Rules
+
+Choose Monitor to configure chat and sender filters, matching, templates,
+AI replies, forwarding and notifications. Choose Automation to enable individual rules,
+combine message, timer or startup triggers and arrange handlers. Simulate a message
+against the current draft without invoking handlers, sending messages or calling AI.
+The trigger view shows the latest outcome, count and schedule. Automation reads
+`config.json`, `config.yaml`, then `config.yml` in that order. Saving preserves the
+existing file type. Use YAML source mode to preserve comments. The first Telegram
+user to run an older configuration inherits its unassigned `state.json`. Run it
+with the original user first. Other users keep separate state files. See the
+[automation guide](./docs/automation_usage.md) for YAML, plugins and per-user state.
+
+##### Pause, edit and retry
+
+Paused tasks release their connections and stay paused across
+server restarts. Resuming reloads the configuration and reruns automation startup
+triggers. When saving an active configuration, confirm to pause and resume the running
+persistent tasks that use it. Manually paused tasks remain paused. Wait for one-shot
+runs to finish and stop all related tasks before deleting or renaming a configuration.
+Runs with failed target details support retrying just those chats. Retrying repeats
+their entire action sequences, including any steps that already sent messages.
+A waiting task keeps its next run time. A finished task starts a separate one-shot run.
+
+##### Statistics and maintenance
+
+Success rates use actual chat attempts, including
+retries. Legacy daily records have no attempt counts. Streaks use distinct dates with
+at least one successful chat in the filtered records. If today has no record, the count
+starts from yesterday. The maintenance panel migrates legacy JSON without replacing
+existing SQLite records or deleting the originals. Date-based cleanup keeps the latest
+check-in per task and user for scheduling. Clearing finished task history removes
+its per-run logs and retains check-in records. Clearing user caches keeps sessions intact.
+
+##### Backups
+
+Importing a file creates an editable draft. Backups include saved task
+configurations of all three types and may contain notification keys and HTTP headers.
+Store them securely. Sessions, service and AI settings, runtime state and check-in records
+are excluded. Restore can skip or overwrite existing names. It reports conflicts
+with running tasks and never starts tasks.
+
+##### Settings
+
+Explicit startup options and environment variables take precedence.
+The default account and log level take effect immediately. Restart the server for
+proxy changes. Use startup options to change work and session directories. AI settings
+share a file with `llm-config`. Re-enter the key when changing the endpoint. With
+`OPENAI_API_KEY` set, the model and endpoint are read-only. Rotating a file-backed
+token invalidates the old token immediately. Update other clients accordingly.
+
+By default, the console keeps the token in the current tab's
 `sessionStorage`. Select “Remember Token in this browser” to save it in
 `localStorage` after a successful connection. The same browser will reconnect
 automatically when you reopen the same address. Use this only on a trusted
 personal device. Click “Change Token” to clear the saved token.
 
-Automation configuration remains CLI-managed, while existing
-automation tasks can be started from the console by entering their configuration
-name. The console is shipped as static assets and requires no Node.js runtime or
+The console is shipped as static assets and requires no Node.js runtime or
 separate frontend service.
 
 ### Configure a Proxy (Optional)
@@ -677,7 +738,8 @@ run `tree .signer`, you will see:
 ```text
 .signer
 ├── .openai_config.json  # Optional LLM configuration
-├── data.sqlite3  # SQLite check-in records and server task history
+├── server_settings.json  # Console preferences for account, logging and proxy
+├── data.sqlite3  # Check-in records, daily chat counts and server task history
 ├── active_tasks.json  # Persistent tasks to restart with the server
 ├── monitors  # Monitor tasks
 │   ├── my_monitor  # Monitor task name
@@ -686,6 +748,10 @@ run `tree .signer`, you will see:
 │   └── 123456789
 │       ├── latest_chats.json  # Recently fetched chats
 │       └── me.json  # Personal profile
+├── automations
+│   └── my_auto
+│       ├── config.json  # Also supports config.yaml and config.yml
+│       └── state.json  # Additional users have state.<user_id>.json
 └── signs  # Check-in tasks
     └── linuxdo  # Check-in task name
         ├── config.json  # Check-in configuration
@@ -693,7 +759,6 @@ run `tree .signer`, you will see:
         │   └── sign_record.json  # Legacy JSON check-in records (still supported for migration)
         └── sign_record.json  # Even older JSON path (still supported for migration)
 
-5 directories, 6 files
 ```
 
 After migrating to SQLite, new check-in records are written only to

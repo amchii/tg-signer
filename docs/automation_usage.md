@@ -16,15 +16,34 @@ Automation 是一个“规则引擎”：
 
 默认目录（`workdir` 默认为 `.signer`）：
 - 配置：`<workdir>/automations/<task>/config.json`
-- 状态：`<workdir>/automations/<task>/state.json`
+- 首个用户的状态保存在 `<workdir>/automations/<task>/state.json`，其他 Telegram 用户使用同目录下的 `state.<user_id>.json`。
 - 插件：`<workdir>/handlers/*.py`
 
-### 2.1 生成模板
+### 2.1 从控制台开始
+
+启动 API Server 并连接控制台，打开「配置 → 自动化」（`/console/#/configs/automation`）。
+
+1. 点击「新建」，填写配置名，点击「添加规则」。为每条规则指定独立 ID。
+2. 选择触发方式。消息触发器可以通过「选对话」「选成员」限定来源。对话留空会匹配所有对话，设置自动回复时请留意范围。
+3. 设置消息过滤条件和依次执行的动作。例如匹配“签到结果”后用正则提取积分，再用「发送文本」输出变量。
+4. 点击「模拟消息」，填写对话、发送者和文本。预览只列出符合条件的消息触发器和动作名称，不会执行动作或修改状态。
+5. 保存后点击「启动任务」，选择账户。启动触发器会在每次启动或恢复时执行。若要调试，打开「触发记录」查看上次结果和计划时间，再到任务列表打开本次运行日志。
+
+表单可以配置内置动作。自定义 handler 可填写名称和 JSON 参数，Python 文件仍需放在服务端的 `handlers` 目录。
+切换到 JSON 可编辑全部参数。使用 YAML 时安装 `tg-signer[api,yaml]`，配置文件按 `config.json`、
+`config.yaml`、`config.yml` 的顺序读取。新配置用当前编辑格式，已有配置沿用原文件名。
+直接保存 YAML 原文能保留注释，表单或 JSON 改写 YAML 时会重新序列化。
+
+多账户使用同一套规则时，变量、定时计划和触发统计按 Telegram 用户 ID 隔离。
+旧版 `state.json` 没有用户 ID，第一次成功加载时会将其关联到该用户。若有重要旧状态，升级后请先用原账户单独运行一次。
+时间参数变化后会在启动时重新计算定时计划。只修改动作时会保留 `schedule_next` 写入的下次执行时间。
+
+### 2.2 用 CLI 生成模板
 ```sh
 tg-signer automation init my_auto
 ```
 
-### 2.2 编辑配置
+### 2.3 编辑配置
 默认编辑：`.signer/automations/my_auto/config.json`
 
 如果想用 YAML：
@@ -33,7 +52,7 @@ pip install "tg-signer[yaml]"
 # 使用 config.yaml / config.yml 也可被自动识别
 ```
 
-### 2.3 先校验再运行
+### 2.4 先校验再运行
 ```sh
 tg-signer automation validate my_auto
 tg-signer automation run my_auto
@@ -258,4 +277,4 @@ HANDLERS = {"echo": echo}
 - 确认已安装 `pyyaml`：`pip install "tg-signer[yaml]"`。
 
 4. AI 相关 handler 报错？
-- 先配置 `OPENAI_API_KEY`（或运行 `tg-signer llm-config`）。
+- 在控制台「设置 → 大模型」保存配置，或设置 `OPENAI_API_KEY`、运行 `tg-signer llm-config`。

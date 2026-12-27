@@ -111,18 +111,18 @@ tg-signer serve --host 127.0.0.1 --port 8080
 JavaScript ES Module，不需要 Node.js、前端构建步骤或单独进程。前端不包含任务执行
 逻辑，也不直接访问配置文件、SQLite 或日志目录。
 
-Console 第一版包括：
+控制台提供以下页面。
 
-- Server 概览和近期任务。
-- 一次性签到以及 signer、monitor、automation 持久任务的启动和停止。
-- 账户的手机验证登录、会话导入、授权检查、重新登录和登出。
-- Signer 表单与 JSON 共享同一份草稿，支持选择对话与话题、编排动作和设置时间。
-  通过现有配置接口校验、保存，再在启动对话框确认账户与 Folder。Monitor 保留 JSON 编辑。
-- 账户选择、按账户查询 Telegram Folder、签到记录、用户缓存、签到进度和任务状态日志。
+- 概览展示当天对话执行统计和即将执行的任务。任务列表可筛选、批量操作或按配置启动多个账户。
+- 账户支持验证码登录、会话导入、授权检查、重新登录、登出及最近对话查询。
+- 配置支持签到、监控、自动化的表单与 JSON 编辑，自动化另有 YAML 编辑。导入、导出、
+  复制及备份恢复通过现有配置接口完成。恢复先校验，逐份写入，报告未成功的项目。
+- 消息工具可发送文本和 Dice，查询成员与话题，创建和查询 Telegram 定时消息。
+- 运行信息展示签到日历、用户缓存和日志，支持筛选、导出、迁移和清理。
+- 设置展示运行目录和时区，可管理默认账户、日志级别、代理、AI 配置和文件 Token。
 
-Automation 支持 JSON/YAML 和自定义 handler，因此配置编辑仍由现有 CLI 管理；
-Console 可以通过手动输入配置名启动 automation 任务。任务状态每 2.5 秒轮询，日志仅在
-用户启用自动刷新时每 4 秒轮询，第一版不引入 WebSocket 或 SSE。
+任务列表与概览有运行任务时每 2.5 秒刷新，空闲时约每 10 秒刷新。日志启用自动刷新后每 4 秒读取。
+页面隐藏时暂停轮询，恢复可见后刷新任务列表。
 
 ## 4. 模块与职责
 
@@ -249,12 +249,13 @@ class ManagedTask:
     task_name: str
     account: str
     status: Literal[
-        "starting", "running", "stopping", "completed", "stopped", "failed"
+        "starting", "running", "paused", "stopping", "completed", "stopped", "failed"
     ]
     asyncio_task: asyncio.Task
     stop_event: asyncio.Event
     started_at: datetime
     finished_at: datetime | None = None
+    next_run_at: datetime | None = None
     result: Any | None = None
     error: str | None = None
 ```
@@ -265,7 +266,11 @@ class ManagedTask:
 class TaskManager:
     async def restore(): ...
     async def start(...): ...
-    async def stop(task_id: str): ...
+    async def stop(task_id: str, *, pause: bool = False): ...
+    async def resume(task_id: str): ...
+    async def restart(task_id: str): ...
+    async def retry_failed(task_id: str): ...
+    async def clear_history(): ...
     def list(self): ...
     def get(task_id: str): ...
     async def shutdown(): ...
@@ -279,7 +284,7 @@ class TaskManager:
 - 一次性任务正常结束进入 `completed`，持续任务被用户停止后进入 `stopped`。
 - 任务异常写入 `failed/error`，不能因后台异常导致 Server 退出；API 只返回清理后的
   错误信息，完整 traceback 仅写本机诊断日志。创建签到 Worker 时失败也会写入脱敏的签到日志。
-- `asyncio.Task` 的 done callback 负责写入终态、结束时间和可序列化结果。
+- Worker 退出时由 `TaskManager` 写入终态、结束时间和可序列化结果。暂停仅释放当前 Worker，保留占用键。
 - 按结束时间保留最近 200 项终态记录，每项最多 500 条日志，无 24 小时过期限制。
 - FastAPI lifespan 关闭时调用 `TaskManager.shutdown()`。
 - 持续任务和异步一次性任务由 `TaskManager` 创建，不使用 FastAPI
@@ -337,7 +342,8 @@ class TaskManager:
 持久任务首次登录后，将类型、账户、Telegram 用户 ID、配置名称、扫描对话数和 Folder
 原子写入工作目录的 `active_tasks.json`。用户请求停止、任务自行结束或失败时移除。
 写入失败时记录警告，继续停止任务和保存运行历史。若列表仍未更新，正常退出前再保存一次。
-服务关闭时保留待恢复列表。一次性操作不会加入列表，历史记录也不会作为恢复依据。
+服务关闭时保留待恢复列表。暂停项携带 `paused: true`，恢复列表时不连接 Telegram，
+等待用户明确恢复或停止。一次性操作不会加入列表，历史记录也不会作为恢复依据。
 
 取得服务实例锁后，`TaskManager.restore()` 为每个待恢复任务创建新 ID 和独立日志，
 复用正常的 Worker 启动流程，读取当前配置。服务就绪不等待 Telegram 连接。
@@ -406,10 +412,26 @@ DELETE /api/v1/configs/{kind}/{name}
 POST   /api/v1/configs/{kind}/{name}/validate
 ```
 
-第一阶段 `kind` 支持 `signer|monitor`。Automation 配置支持 JSON/YAML 和独立的解析顺序，应在后续按现有 `UserAutomation` 配置逻辑接入，不能直接套用 signer/monitor 的 `config.json` 路径。
+`kind` 支持 `signer`、`monitor`、`automation`。普通请求体是 JSON 对象。自动化可提交一个
+内容为 YAML 原文的 JSON 字符串，响应中的 `yaml_source` 保留原文。对象转 YAML 时调用
+`POST /configs/automation/{name}/validate?yaml=true`。读取顺序是 JSON、YAML、YML，
+保存时保留已有文件名。使用 YAML 需安装 `tg-signer[yaml]`。
 
-如果对应 `(kind, task_name)` 当前正在运行，`PUT` 和 `DELETE` 返回
-`409 Conflict`。第一阶段不做配置热更新；配置变更只对下一次任务启动生效。
+```text
+POST /api/v1/configs/{kind}/{name}/rename
+POST /api/v1/rules/{kind}/preview
+GET  /api/v1/configs/automation/{name}/triggers
+```
+
+重命名的请求体为 `{"name":"new_name"}`。目录和签到历史随之移动，已有目标不会被覆盖。
+监控和自动化预览传入 `config`、`chat_id`、`text` 及可选的 `sender`、`is_self`、
+`reply_to_me`、`reply_to_message_id`。预览只匹配和渲染监控模板，不创建客户端或执行处理器。
+触发统计返回用户、规则、触发器、启用状态、计数、结果、上次和下次时间，不返回持久化变量。
+
+正在运行的配置默认拒绝写入，返回 `409`。`PUT` 带 `restart=true` 时先校验，再暂停使用该配置
+的运行中持久任务，原子写入后恢复。已有手动暂停项可修改配置，保留暂停状态。
+一次性任务和停止中的任务需等待结束。删除和重命名要求使用该配置的任务都已停止。
+
 控制台先展示当前类型的配置列表，再加载选中的配置。单份配置加载失败时清空编辑区，
 保留列表，用户仍可打开其他配置或新建配置。
 
@@ -429,9 +451,13 @@ POST /api/v1/chats/refresh
 GET /api/v1/users
 GET /api/v1/users/{user_id}/chats
 GET /api/v1/sign-records
+GET /api/v1/sign-records/stats
+POST /api/v1/sign-records/migrate
+DELETE /api/v1/sign-records?before=2026-01-01
+DELETE /api/v1/users/{user_id}/cache
+DELETE /api/v1/task-history
 GET /api/v1/logs
-GET /api/v1/logs/tasks.log?tail=200
-GET /api/v1/logs/signer.log?tail=200
+GET /api/v1/logs/{log_name}?tail=200
 ```
 
 `accounts/login` 接收 `account` 和 `phone` 或 `session_string`，替换已有账户需提供
@@ -475,7 +501,14 @@ Folder 发现共用此缓存。无后台刷新或强制过期。Telegram 查询�
 控制台切换账户后清空选择并忽略过期响应，同账户刷新后按 ID 恢复选择。若该 ID 不再可选，
 用户需重新选择 Folder 或主动选择最近对话。
 
-签到记录优先读取 SQLite，并继续兼容未迁移的 `sign_record.json`。
+签到记录优先读取 SQLite，并继续兼容未迁移的 `sign_record.json`。支持 `task_name` 与 `user_id` 查询参数。
+`sign_stats` 按任务、用户、服务端日期累计实际尝试和成功的对话数，全失败也计入，旧记录不回填。
+`stats` 返回服务端日期和各组统计，传 `today_only=true` 只取当天。
+
+迁移接口可传 `legacy_user_id` 指定无用户目录的旧记录归属。保留 JSON 和已有 SQLite 数据。
+按日期清理只删除指定日期前的 SQLite 数据，保留每个任务和用户最近一条签到记录。
+用户缓存清理仅删除对应资料、最近对话、Folder 和账户缓存映射。任务历史清理移除已结束的
+运行记录和单次日志，不影响当前任务和签到记录。
 
 ### 8.4 任务控制与状态
 
@@ -485,11 +518,20 @@ POST   /api/v1/tasks
 GET    /api/v1/tasks/{task_id}
 GET    /api/v1/tasks/{task_id}/logs?tail=500
 POST   /api/v1/tasks/{task_id}/stop
+POST   /api/v1/tasks/{task_id}/pause
+POST   /api/v1/tasks/{task_id}/resume
+POST   /api/v1/tasks/{task_id}/restart
+POST   /api/v1/tasks/{task_id}/retry-failed
 ```
 
 使用显式的 `stop` 动作而不是 `DELETE`，因为停止后的任务记录仍会在保留期内用于
 查询终态和错误信息。停止接口是幂等的：任务已处于终态时返回当前记录，任务不存在
 时返回 `404`。
+
+`pause` 和 `resume` 在当前服务内保留持久任务 ID。恢复重新读取配置并执行启动触发器。
+`restart` 使用原参数创建新运行。`next_run_at` 展示签到的实际下次计划时间或自动化最早的定时触发时间。
+`can_retry` 为真时可调用 `retry-failed`，返回 `202`。等待调度的签到任务由原 Worker 处理重试，
+已结束任务会创建一次性任务。重试按配置序号、聊天 ID 和话题核对目标，再完整执行这些目标的动作。
 
 启动请求示例：
 
@@ -516,6 +558,7 @@ POST   /api/v1/tasks/{task_id}/stop
 
 ```text
 POST /api/v1/actions/run-once
+GET  /api/v1/actions/preview-schedule
 POST /api/v1/actions/send-text
 POST /api/v1/actions/send-dice
 GET  /api/v1/actions/topics
@@ -528,6 +571,25 @@ GET  /api/v1/actions/scheduled-messages
 
 `run-once` 和被转为任务执行的批量操作返回 `202`，响应中的 `id` 作为 `task_id` 通过
 `GET /api/v1/tasks/{task_id}` 查询；其余接口同步返回业务结果。
+
+`preview-schedule` 接收 `expression`，返回服务端时区及未来五次 Cron 时间，不含随机延迟。
+`daily=true` 时同时接受签到时间，例如 `06:30`。
+
+### 8.6 设置
+
+```text
+GET    /api/v1/settings
+PUT    /api/v1/settings
+PUT    /api/v1/settings/ai
+DELETE /api/v1/settings/ai
+POST   /api/v1/settings/token
+```
+
+`server_settings.json` 保存 `default_account`、`log_level` 和代理。显式启动参数与环境变量优先。
+省略 `proxy` 保留原值，空串清除，重启服务后生效。默认账户和日志级别立即生效。
+工作和会话目录只读。AI 复用 `.openai_config.json`，地址相同时空密钥保留原值，地址变化需提交新密钥。
+设置查询不回传 AI 密钥、代理凭据和 Token。仅允许轮换文件管理的 Token，
+原子写入成功后立即失效旧值，新值只在轮换响应中展示，响应禁用缓存。
 
 ## 9. 配置与数据访问
 
@@ -680,6 +742,10 @@ NiceGUI 移除后删除：
 - 运行中配置的更新和删除返回 `409`。
 - 一次性操作成功、Telegram 异常和超时。
 - Console 根路径重定向、静态资源、Content-Type 和安全响应头。
+- 可选的 `tests/test_console_browser.py` 使用 Playwright 和 Chromium，浏览器请求由本地
+  `TestClient` 处理，Telegram 会话使用离线设施。测试环境安装 `playwright` 并运行
+  `playwright install chromium`，或设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向现有 Chromium。
+  未安装 Playwright 时跳过，YAML 用例另需 PyYAML。
 
 大部分 API 测试直接调用 ASGI 应用，不连接真实 Telegram。另增加一个 Uvicorn
 子进程冒烟测试，覆盖启动、ready、固定单 worker、SIGTERM 和 lifespan 清理。
