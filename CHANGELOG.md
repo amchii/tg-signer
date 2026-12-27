@@ -2,6 +2,17 @@
 
 ## 版本变动日志
 
+### 0.10.0
+
+本次正式版与 `0.10.0b2` 功能一致。从 `0.9.3` 升级时请留意以下变化。
+
+- FastAPI 和内置 Web 控制台取代 NiceGUI。安装 `tg-signer[api]` 后运行 `tg-signer serve`，在 `http://127.0.0.1:8080/console/` 登录 Telegram、编辑签到流程、管理任务和查看日志。原有 CLI 仍可独立使用，新增 `tg-signer server` 命令组用于远程管理
+- API Server 重启时自动恢复运行中的持久任务，核对 Telegram 用户 ID，并为每次运行单独保存日志。一次性、已停止和已结束的任务不会恢复。自动化规则的 `startup` 触发器会再次执行，可能发送消息
+- 普通模式使用 `.session`，`--in-memory` 登录仅在当前进程有效。程序不再自动读写 `.session_string` 文件，已有会话字符串可通过控制台导入或用 `--session-string`、`TG_SESSION_STRING` 提供
+- 单次签到按对话报告结果，全部失败时不写入当天的签到记录。指定的 Folder 不存在时，记录警告并按配置中的 `chat_id` 签到，不扫描最近对话
+- 默认模型改为 `gpt-6-luna`，图片题和计算题可按动作设置 `prompt`。新增 Server酱 Max 支持（#147）
+- Docker 统一使用 `ghcr.io/amchii/tg-signer:0.10.0` 或 `latest`，默认启动 API Server。请去掉旧版 `-webui` 或 `-api` 后缀。长期运行 CLI 任务时可使用 `--no-healthcheck` 关闭 HTTP 健康检查
+
 ### 0.10.0b2
 
 - API Server 重启时自动恢复运行中的持久任务，核对 Telegram 用户 ID 并创建独立的运行记录和日志。一次性任务、已手动停止或已结束的任务不会恢复。恢复自动化任务时会再次执行 `startup` 触发器，可能发送消息
@@ -134,6 +145,17 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.10.0
+
+This stable release has the same functionality as `0.10.0b2`. The following changes apply when upgrading from `0.9.3`.
+
+- FastAPI and a built-in web console replace NiceGUI. Install `tg-signer[api]`, run `tg-signer serve`, and open `http://127.0.0.1:8080/console/` to sign in to Telegram, edit check-in flows, manage tasks, and view logs. Existing CLI commands still run independently. Use `tg-signer server` for remote management.
+- The API Server resumes active persistent tasks on restart, verifies the Telegram user ID, and keeps separate logs for each run. One-shot, stopped, and finished tasks do not resume. Automation `startup` triggers run again and may send messages.
+- File sessions use `.session`. With `--in-memory`, sessions last only for the current process. The app no longer reads or writes `.session_string` files automatically. Import existing session strings in the console or supply them via `--session-string` or `TG_SESSION_STRING`.
+- One-shot check-ins report per-chat results and skip the daily record if all chats fail. If the selected folder is missing, the task logs a warning and uses the configured chat IDs without scanning recent chats.
+- The default model is now `gpt-6-luna`. Image and math questions support a per-action `prompt`. Notifications now support ServerChan Max (#147).
+- Use the unified Docker image `ghcr.io/amchii/tg-signer:0.10.0` or `latest` without the old `-webui` or `-api` suffix. The API Server starts by default. For long-running CLI tasks, use `--no-healthcheck` to disable the HTTP health check.
 
 ### 0.10.0b2
 
