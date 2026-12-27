@@ -1,0 +1,234 @@
+"""可选浏览器测试，使用真实页面、FastAPI TestClient 和离线 Telegram 会话。"""
+
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+from pyrogram import raw
+
+from tests.test_api import AUTH, TOKEN
+from tg_signer import core
+from tg_signer.api import ApiSettings, create_app
+
+playwright = pytest.importorskip("playwright.sync_api")
+expect = playwright.expect
+
+
+@pytest.fixture
+def console(tmp_path, monkeypatch, telegram_server):
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    settings = ApiSettings(
+        workdir=tmp_path,
+        session_dir=tmp_path / "sessions",
+        api_token=TOKEN,
+        account="alice",
+        stop_timeout=0.5,
+    )
+    telegram_server.responses[raw.functions.messages.SendMessage] = lambda q: (
+        telegram_server.updates(telegram_server.message(text=q.message))
+    )
+    with TestClient(create_app(settings)) as client:
+        for account in ("alice", "bob"):
+            login = client.post(
+                "/api/v1/accounts/login",
+                headers=AUTH,
+                json={
+                    "account": account,
+                    "session_string": telegram_server.session_string,
+                },
+            )
+            assert login.status_code == 200
+            client.post(
+                "/api/v1/chats/refresh", headers=AUTH, json={"account": account}
+            ).raise_for_status()
+
+        def handle(route):
+            req = route.request
+            url = urlsplit(req.url)
+            if url.hostname != "console.test":
+                return route.abort()
+            headers = {
+                key: value
+                for key, value in req.headers.items()
+                if key in {"authorization", "content-type"}
+            }
+            response = client.request(
+                req.method, req.url, headers=headers, content=req.post_data_buffer
+            )
+            route.fulfill(
+                status=response.status_code,
+                headers=dict(response.headers),
+                body=response.content,
+            )
+
+        with playwright.sync_playwright() as driver:
+            executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+            if not executable and not Path(driver.chromium.executable_path).is_file():
+                pytest.skip("浏览器测试需要 Chromium")
+            browser = driver.chromium.launch(executable_path=executable)
+            try:
+                page = browser.new_page(viewport={"width": 1360, "height": 900})
+                page.set_default_timeout(6000)
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.route("**/*", handle)
+                page.goto("http://console.test/console/")
+                page.fill("#api-token", TOKEN)
+                page.click("#auth-form button[type=submit]")
+                expect(page.locator(".app-shell")).to_be_visible()
+                yield page
+                assert not errors
+            finally:
+                browser.close()
+
+
+def test_create_check_in_and_read_logs(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.fill("#config-name", "daily")
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.select_option("#chat-topic", "7")
+    page.click("#choose-chat")
+    page.get_by_label("发送内容", exact=True).fill("checkin")
+    page.get_by_label("动作间隔（秒）", exact=True).fill("0")
+    page.get_by_label("对话间隔（秒）", exact=True).fill("0")
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    page.click("#run-config")
+    page.click("#submit-task")
+    page.click('.nav-item[href="#/tasks"]')
+    expect(page.locator("#task-table-body")).to_contain_text("签到成功 1/1")
+    page.click("#task-table-body .task-identity")
+    expect(page.locator("#task-log-view")).to_contain_text("任务已完成")
+    page.fill("#task-log-dialog input[type=search]", "任务已完成")
+    expect(page.locator("#task-log-view")).not_to_contain_text("开始登录")
+    page.click("#task-log-dialog .dialog-close")
+    page.click('.nav-item[href="#/activity"]')
+    expect(page.locator("#record-metrics")).to_contain_text("100.0%")
+    sent = [
+        q
+        for q in telegram_server.queries
+        if isinstance(q, raw.functions.messages.SendMessage)
+    ]
+    assert (
+        len(sent) == 1
+        and sent[0].message == "checkin"
+        and sent[0].reply_to.reply_to_msg_id == 7
+    )
+
+
+def test_monitor_automation_and_multiple_accounts(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.click('a[href="#/configs/monitor"]')
+    page.get_by_text("＋ 添加监控项", exact=True).click()
+    page.fill("#config-name", "watch")
+    page.get_by_label("监听对话", exact=True).fill("-1000000000005")
+    page.get_by_label("匹配内容", exact=True).fill("hello")
+    page.get_by_label("默认回复（留空不发）", exact=True).fill("world")
+    page.click("#preview-config")
+    view = page.get_by_role("dialog")
+    view.get_by_label("消息文本").fill("HELLO")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("world")
+    view.locator(".dialog-close").click()
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    page.click("#start-config")
+    expect(page.locator("#task-kind")).to_have_value("monitor")
+    page.check("#task-multi")
+    page.click("#task-all-accounts")
+    page.on("dialog", lambda d: d.accept())
+    page.click("#submit-task")
+    page.click('.nav-item[href="#/tasks"]')
+    expect(page.locator("#task-table-body .status-running")).to_have_count(2)
+    page.check("#task-select-all")
+    page.click("[data-control=pause]")
+    expect(page.locator("#task-table-body .status-paused")).to_have_count(2)
+    page.click('.nav-item[href="#/configs"]')
+    page.click('a[href="#/configs/automation"]')
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.get_by_text("＋ 添加规则", exact=True).click()
+    page.fill("#config-name", "auto")
+    page.get_by_label("匹配内容", exact=True).fill("hello")
+    page.get_by_label("文本或模板", exact=True).fill("reply")
+    page.click("#json-mode")
+    data = json.loads(page.locator("#config-editor").input_value())
+    assert data["rules"][0]["handlers"][0]["handler"] == "send_text"
+    page.click("#form-mode")
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+    assert not any(
+        isinstance(q, raw.functions.messages.SendMessage)
+        for q in telegram_server.queries
+    )
+
+
+def test_message_tools_and_settings(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/tools"]')
+    page.click('a[href="#/tools/topics"]')
+    page.fill("#tool-chat", "-1000000000005")
+    page.click("#tool-submit")
+    page.click("#tool-result button")
+    expect(page.locator("#tool-topic")).to_have_value("7")
+    page.fill("#tool-text", "hello")
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#tool-submit")
+    assert not any(
+        isinstance(q, raw.functions.messages.SendMessage)
+        for q in telegram_server.queries
+    )
+    page.once("dialog", lambda d: d.accept())
+    page.click("#tool-submit")
+    expect(page.locator("#tool-result")).to_contain_text("消息已发送")
+    page.click('.nav-item[href="#/settings"]')
+    page.fill("#ai-key", "dummy-for-offline-test")
+    page.fill("#ai-model", "offline-model")
+    page.get_by_text("保存 AI 设置", exact=True).click()
+    expect(page.locator("#ai-key")).to_have_value("")
+    page.select_option("#settings-account", "bob")
+    page.get_by_text("保存服务设置", exact=True).click()
+    expect(page.locator("#settings-grid")).to_contain_text("服务设置已保存")
+    page.reload()
+    expect(page.locator("#ai-model")).to_have_value("offline-model")
+    expect(page.locator("#ai-key")).to_have_value("")
+    page.click("#quick-start")
+    expect(page.locator("#task-account")).to_have_value("bob")
+
+
+def test_yaml_draft_and_backup(console, tmp_path):
+    pytest.importorskip("yaml")
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.click('a[href="#/configs/automation"]')
+    expect(page.locator("#yaml-mode")).to_be_visible()
+    page.fill("#config-name", "sample")
+    page.click("#yaml-mode")
+    text = "# 保留注释\nrules: []\n"
+    page.get_by_label("YAML 配置内容").fill(text)
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    page.click("#form-mode")
+    page.click("#yaml-mode")
+    expect(page.locator("#config-editor")).to_have_value(text)
+    page.on("dialog", lambda d: d.accept())
+    with page.expect_download() as info:
+        page.click("#backup-configs")
+    path = tmp_path / "backup.json"
+    info.value.save_as(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["configs"] == [
+        {"kind": "automation", "name": "sample", "content": text}
+    ]
+    page.click("#delete-config")
+    expect(page.locator("#config-list")).to_contain_text("暂无配置")
+    with page.expect_file_chooser() as chooser:
+        page.click("#restore-configs")
+    chooser.value.set_files(path)
+    expect(page.locator("#config-editor")).to_have_value(text)
