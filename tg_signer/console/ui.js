@@ -88,6 +88,7 @@ export async function previewSchedule(api, expression, daily = false) {
     const query = new URLSearchParams({ expression, daily });
     const data = await api("/api/v1/actions/preview-schedule?" + query);
     result.replaceChildren(element("p", { className: "hint" }, data.timezone + " · 不含随机延迟"),
+      ...(daily ? [element("p", { className: "hint" }, "这是计划时间。启动签到任务时，没有成功记录会先执行一次。")] : []),
       ...data.times.map((time) => element("div", { className: "result-row" }, time.replace("T", " "))));
   } catch (error) {
     if (error.status === 401) view.close();

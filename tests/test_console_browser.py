@@ -126,6 +126,7 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     page.click("#choose-chat")
     page.get_by_label("发送内容", exact=True).fill("checkin")
     page.get_by_label("动作间隔（秒）", exact=True).fill("0")
+    page.get_by_text("随机延迟与对话间隔", exact=True).click()
     page.get_by_label("对话间隔（秒）", exact=True).fill("0")
     page.click("#save-config")
     expect(page.locator("#config-status")).to_contain_text("已保存")
@@ -149,6 +150,58 @@ def test_create_check_in_and_read_logs(console, telegram_server):
         len(sent) == 1
         and sent[0].message == "checkin"
         and sent[0].reply_to.reply_to_msg_id == 7
+    )
+
+
+def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.click("#save-config")
+    expect(page.locator("#config-name")).to_be_focused()
+    page.fill("#config-name", "早安")
+    page.get_by_role("button", name="按钮签到").click()
+    expect(page.locator("#config-name")).to_have_value("早安")
+    expect(page.get_by_label("发送内容", exact=True)).to_have_value("/start")
+    expect(page.get_by_label("按钮文字", exact=True)).to_have_value("签到")
+    page.click("#validate-config")
+    expect(page.locator(".chat-id")).to_be_focused()
+    expect(page.locator("#config-error")).to_contain_text("@用户名")
+    page.locator(".chat-id").fill("@example_bot")
+    expect(page.locator("#config-error")).to_have_count(0)
+
+    period = page.get_by_label("执行周期", exact=True)
+    period.select_option("1-5")
+    page.locator(".schedule-editor input").fill("08:25")
+    page.get_by_text("预览未来 5 次签到时间").click()
+    expect(page.locator("dialog[open] .result-row")).to_have_count(5)
+    page.click("dialog[open] .dialog-close")
+    page.click("#json-mode")
+    data = json.loads(page.locator("#config-editor").input_value())
+    assert data["sign_at"] == "25 8 * * 1-5"
+    page.click("#form-mode")
+    expect(period).to_have_value("1-5")
+    period.select_option("cron")
+    cron = page.get_by_label("Cron 表达式", exact=True).first
+    expect(cron).to_have_value("25 8 * * 1-5")
+    cron.fill("abc")
+    page.click("#validate-config")
+    expect(page.locator("#config-error")).to_contain_text("Cron")
+    cron.fill("0 8,16 * * *")
+    page.get_by_text("随机延迟与对话间隔", exact=True).click()
+    delay = page.get_by_label("随机延迟（秒）", exact=True).first
+    delay.fill("-1")
+    page.get_by_text("随机延迟与对话间隔", exact=True).click()
+    page.click("#save-config")
+    expect(delay).to_be_focused()
+    delay.fill("120")
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
+    expect(cron).to_have_value("0 8,16 * * *")
+    expect(delay).to_be_visible()
+    expect(delay).to_have_value("120")
+    assert not any(
+        isinstance(q, raw.functions.messages.SendMessage)
+        for q in telegram_server.queries
     )
 
 

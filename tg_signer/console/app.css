@@ -1680,7 +1680,7 @@ tbody tr:last-child td {
 }
 
 #signer-form { padding: 20px; }
-.schedule-fields, .chat-options {
+.chat-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 12px;
@@ -1705,10 +1705,12 @@ tbody tr:last-child td {
 .signer-chat > .text-button { justify-self: start; }
 .action-list { gap: 10px; }
 .action-row {
+  display: grid;
   grid-template-columns: minmax(148px, 1fr) minmax(120px, 1.5fr) auto;
-  align-items: center;
+  align-items: start;
   gap: 10px;
 }
+.action-row .signer-row { margin-top: 34px; }
 
 .action-row textarea {
   min-width: 0;
@@ -1724,7 +1726,7 @@ tbody tr:last-child td {
 .editor-footer > div { margin-left: auto; }
 @media (max-width: 1120px) {
   .action-row { grid-template-columns: 1fr 1fr; }
-  .action-row .signer-row { grid-column: 1 / -1; justify-content: flex-end; }
+  .action-row .signer-row { grid-column: 1 / -1; justify-content: flex-end; margin-top: 0; }
 }
 
 @media (max-width: 540px) {
@@ -1747,7 +1749,7 @@ tbody tr:last-child td {
   justify-content: space-between;
 }
 .config-files button, .config-actions button { font-size: 12px; }
-.config-actions { flex-basis: 100%; gap: 16px; }
+.config-actions { gap: 16px; }
 #config-kind a { white-space: nowrap; padding: 0 8px; }
 .config-list { max-height: 55vh; overflow-y: auto; }
 .config-item { min-width: 0; gap: 6px; overflow-wrap: anywhere; }
@@ -1758,6 +1760,16 @@ tbody tr:last-child td {
 .editor-wrap { height: clamp(450px, 55vh, 820px); grid-template-rows: minmax(0, 1fr); }
 .editor-wrap textarea { min-height: 0; }
 #config-status { font-size: 12px; overflow-wrap: anywhere; }
+#config-error {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.config-layout [aria-invalid="true"] { border-color: var(--red); outline-color: #ebccc0; }
+.inline-field:has(#config-error) { align-items: start; }
+.inline-field:has(#config-error) > button { margin-top: 23px; }
 @media (max-width: 990px) {
   .config-layout { grid-template-columns: minmax(0, 1fr); }
   .config-sidebar { min-height: auto; padding: 14px; }
@@ -1829,6 +1841,63 @@ tbody tr:last-child td {
   align-items: end;
 }
 .inline-field button { min-height: 40px; }
+.inline-field .button { padding-inline: 10px; }
+.section-title { font-size: 15px; margin: 0 auto 0 0; color: var(--green-dark); }
+.section-title + .schedule-editor, .signer-chats > .hint { margin-top: -8px; }
+.schedule-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: 12px;
+  align-items: end;
+}
+.schedule-fields > .text-button { min-height: 40px; }
+.schedule-editor > small { display: block; margin-top: 6px; }
+.extra-fields > summary {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+  cursor: pointer;
+  color: var(--green);
+}
+.extra-fields > div { padding-top: 12px; }
+.config-examples {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.example-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.example-grid button {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--green-dark);
+  background: #f0f5e8;
+  border: 1px solid #d8e5d4;
+  border-radius: 9px;
+  padding: 12px 14px;
+}
+.example-grid button:hover { background: #e9f3d7; border-color: var(--green); }
+.example-grid strong::after { content: " ↗"; color: var(--green); }
+.example-grid small { font-size: 12px; color: var(--ink-soft); }
+@media (max-width: 650px), (min-width: 991px) and (max-width: 1150px) {
+  .example-grid { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .example-grid button { display: flex; align-items: baseline; flex-wrap: wrap; padding: 10px; gap: 4px 12px; }
+  .schedule-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-fields > .text-button { grid-column: 1 / -1; min-height: 24px; justify-self: start; }
+  .signer-chat .field-row { grid-template-columns: 1fr; }
+}
+@media (max-width: 400px) {
+  .schedule-fields { grid-template-columns: minmax(0, 1fr); }
+  .signer-chat { padding: 12px; }
+}
 .result-list { font-size: 13px; gap: 8px; overflow-wrap: anywhere; }
 .result-row {
   display: grid;

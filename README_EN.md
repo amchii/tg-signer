@@ -291,13 +291,20 @@ Each console page has a bookmarkable address, such as `/console/#/tasks`,
 Reloading keeps the current page. Use the browser's Back and Forward buttons
 to revisit previous views.
 
-For your first check-in, connect with the same API token, sign in under Accounts
-and open Configs → Signer. Create a named configuration, choose a daily time or
-cron expression, select a chat and enter the message. Each chat can have a topic,
-deletion delay, action interval and an ordered list of actions. Save, choose a
-one-shot run or a persistent task, then confirm the account, configuration and
-folder. **One-shot runs send real messages.** You can switch between the form and
-JSON. Preview the next five times in the server time zone, excluding random delays.
+#### Your first check-in
+
+1. Connect with the API token, sign in to Telegram from Overview and open Configs → Signer.
+2. Start with a text, button or dice example, or add a chat manually. Examples fill
+   an editable draft. Choose a chat and adapt the commands and button text to the
+   bot. Actions run from top to bottom.
+3. Choose a daily time, Monday to Friday, weekends, a day of the week or custom
+   cron. Preview the next five times in the server time zone, excluding random
+   delays. Expand the optional settings to specify a topic, deletion delay or intervals.
+4. Check the format and save the named configuration. Saving a new configuration
+   does not start the task.
+5. Choose a one-shot or persistent run, review the account and configuration and
+   confirm. **One-shot runs send real messages. A persistent check-in with no
+   successful run on record also runs immediately before following its schedule.**
 
 #### Using the console
 
