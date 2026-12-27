@@ -27,6 +27,7 @@ from tg_signer.services import (
     load_recent_chats,
     load_sign_records,
     load_user_infos,
+    preview_schedule,
     rename_config,
     save_config,
     validate_config,
@@ -589,6 +590,16 @@ async def run_once(payload: RunOnceRequest, request: Request):
     except Exception as exc:  # noqa: BLE001
         raise _service_error(exc)
     return _task_response(task)
+
+
+@api_router.get("/actions/preview-schedule")
+async def schedule_preview(expression: str, daily: bool = False):
+    try:
+        return preview_schedule(expression, daily=daily)
+    except (ValueError, KeyError, OverflowError) as exc:
+        raise ApiError(
+            422, "invalid_schedule", "请检查时间或 Cron 表达式，无法计算下次执行时间"
+        ) from exc
 
 
 @api_router.post("/actions/send-text")

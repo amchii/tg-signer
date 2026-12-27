@@ -11,7 +11,7 @@ export function newChat(target = {}) {
   return { chat_id: "", ...target, actions: [{ action: 1, text: "" }], action_interval: 1 };
 }
 
-export function renderSignerForm(root, config, { element, changed, pick }) {
+export function renderSignerForm(root, config, { element, changed, pick, previewCron }) {
   const row = (...children) => element("div", { className: "signer-row" }, ...children);
   const button = (text, onClick, disabled = false) => element("button", {
     type: "button", className: "text-button", onClick, disabled,
@@ -150,5 +150,5 @@ export function renderSignerForm(root, config, { element, changed, pick }) {
     element("button", { type: "button", className: "button button-secondary button-small", id: "add-chat", onClick: () => pick() }, "选择对话"),
     button("手动添加", () => { config.chats.push(newChat()); redrawChats(); }));
   redrawChats(false);
-  root.replaceChildren(schedule(), header, chats);
+  root.replaceChildren(schedule(), row(button("预览未来 5 次签到时间", () => previewCron(config.sign_at, true))), header, chats);
 }

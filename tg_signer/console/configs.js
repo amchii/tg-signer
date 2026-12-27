@@ -1,5 +1,7 @@
-import { $, $$, element, download, jsonText } from "./ui.js";
+import { $, $$, element, download, jsonText, previewSchedule } from "./ui.js";
 import { newChat, renderSignerForm } from "./signer-form.js";
+import { renderRules } from "./rule-form.js";
+import { pickMember, simulate, showTriggers } from "./rule-dialogs.js";
 
 const templates = {
   signer: { _version: 3, chats: [], sign_at: "0 6 * * *", random_seconds: 0, sign_interval: 1 },
@@ -25,10 +27,10 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
   let kind, selected, entries = [], discovery;
   let request = 0;
   let mode, originalText = "", originalYaml = null;
-  const preferred = { signer: "form", monitor: "json", automation: "json" };
+  const preferred = { signer: "form", monitor: "form", automation: "form" };
 
   function dirty() {
-    return (!selected && Boolean(nameField.value)) ||
+    return Boolean($(".json-field:invalid", form)) || (!selected && Boolean(nameField.value)) ||
       editor.value !== (mode === "yaml" ? originalYaml : originalText);
   }
 
@@ -78,13 +80,42 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     $("#config-list").replaceChildren(...buttons);
   }
 
+  const previewCron = (expression, daily) => previewSchedule(api, expression, daily);
+
+  async function chooseChat(callback) {
+    const id = request;
+    try {
+      const accounts = await api("/api/v1/accounts");
+      if (id !== request) return;
+      await pickChat(accounts, discovery?.account, (chat, source) => {
+        discovery = source;
+        callback(chat);
+      }, { title: "选择对话", topics: false });
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function chooseMembers(chat, callback) {
+    const id = request;
+    try {
+      const accounts = await api("/api/v1/accounts");
+      if (id !== request) return;
+      if (!accounts.accounts.length) throw new Error("请先添加 Telegram 账户");
+      pickMember(api, accounts, discovery?.account, chat, callback);
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
   function display(next) {
     if (next === "form") {
       const config = JSON.parse(editor.value);
-      if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
+      if (kind !== "signer") {
+        renderRules(form, kind, config, { changed: writeDraft, chooseChat, chooseMembers, previewCron });
+      } else if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
         throw new Error("请检查 JSON 中的 chats 和 actions 列表");
-      }
-      renderSignerForm(form, config, { element, changed: writeDraft, pick: addChat });
+      } else renderSignerForm(form, config, { element, changed: writeDraft, pick: addChat, previewCron });
     } else {
       form.replaceChildren();
     }
@@ -93,9 +124,9 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     $(".editor-panel").hidden = false;
     $("#delete-config").disabled = $("#rename-config").disabled = !selected;
     $("#run-config").hidden = kind !== "signer";
-    $("#form-mode").hidden = kind !== "signer";
+    $("#preview-config").hidden = kind === "signer";
+    $("#trigger-status").hidden = kind !== "automation" || !selected;
     $("#yaml-mode").hidden = kind !== "automation";
-    $("#editor-mode").hidden = kind === "monitor";
     for (const type of ["form", "json", "yaml"]) {
       $("#" + type + "-mode").classList.toggle("is-active", mode === type);
     }
@@ -160,6 +191,7 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
 
   async function changeMode(next) {
     if (next === mode) return;
+    if ($(".json-field:invalid", form)) throw new Error("请先修正表单中的 JSON 格式");
     if (mode === "yaml" || next === "yaml") {
       const id = request;
       const wasDirty = dirty();
@@ -203,11 +235,16 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     const name = nameField.value.trim();
     if (!name) throw new Error("请输入配置名称");
     const body = readDraft();
-    if (mode === "form") {
+    if (mode === "form" && kind === "signer") {
       if (!body.chats.length) throw new Error("请至少添加一个签到对话");
       if (body.chats.some((chat) => !chat.actions.length)) throw new Error("请为每个对话添加签到动作");
+    }
+    if (mode === "form") {
       const invalid = $(":invalid", form);
       if (invalid) {
+        layout.inert = false;
+        const details = invalid.closest("details");
+        if (details) details.open = true;
         invalid.reportValidity();
         throw new Error("请检查" + invalid.getAttribute("aria-label"));
       }
@@ -269,6 +306,7 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
     nameField.readOnly = false;
     nameField.value = name;
     $("#delete-config").disabled = $("#rename-config").disabled = true;
+    $("#trigger-status").hidden = true;
     renderList();
     updateDraft();
     nameField.focus();
@@ -350,6 +388,12 @@ export function createConfigs({ api, toast, pickChat, openTaskDialog, loadConfig
   for (const type of ["form", "json", "yaml"]) {
     $("#" + type + "-mode").onclick = action(() => changeMode(type));
   }
+  $("#preview-config").onclick = action(async () => {
+    const id = request;
+    const { payload } = await api(pathFor(kind, "draft") + "/validate", { method: "POST", body: readDraft() });
+    if (request === id) simulate(api, kind, payload);
+  });
+  $("#trigger-status").onclick = () => showTriggers(api, pathFor(kind, selected));
   $("#run-config").onclick = action(() => launch(true));
   $("#start-config").onclick = action(() => launch(false));
   $("#new-config").onclick = () => { if (confirmDiscard()) newConfig(); };

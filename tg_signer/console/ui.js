@@ -58,3 +58,39 @@ export function download(name, text, type = "text/plain") {
 export function jsonText(value) {
   return JSON.stringify(value, null, 2) + "\n";
 }
+
+export function dialog(title, ...content) {
+  const view = element("dialog", { className: "task-dialog", "aria-label": title },
+    element("div", { className: "dialog-header" }, element("h2", {}, title),
+      element("button", { type: "button", className: "dialog-close", "aria-label": "关闭", onClick: () => view.close() }, "×")),
+    element("div", { className: "dialog-body" }, ...content));
+  view.onclose = () => view.remove();
+  document.body.append(view);
+  view.showModal();
+  return view;
+}
+
+export function field(label, control) {
+  control.setAttribute("aria-label", label);
+  return element("label", { className: "field" },
+    element("span", { className: "select-label" }, label), control);
+}
+
+export function check(label, control) {
+  return element("label", { className: "checkbox" }, control, label);
+}
+
+export async function previewSchedule(api, expression, daily = false) {
+  const result = element("div", { className: "result-list", role: "status" }, "正在计算…");
+  const view = dialog("未来 5 次执行时间", result);
+  try {
+    if (!expression) throw new Error("请先填写" + (daily ? "时间或 " : "") + "Cron 表达式");
+    const query = new URLSearchParams({ expression, daily });
+    const data = await api("/api/v1/actions/preview-schedule?" + query);
+    result.replaceChildren(element("p", { className: "hint" }, data.timezone + " · 不含随机延迟"),
+      ...data.times.map((time) => element("div", { className: "result-row" }, time.replace("T", " "))));
+  } catch (error) {
+    if (error.status === 401) view.close();
+    result.textContent = error.message;
+  }
+}

@@ -49,7 +49,7 @@ function toast(message, isError = false) {
     { className: `toast${isError ? " is-error" : ""}`, role: "status" },
     message,
   );
-  $("#toast-region").append(node);
+  $("#toast-region").replaceChildren(node);
   window.setTimeout(() => node.remove(), 3600);
 }
 

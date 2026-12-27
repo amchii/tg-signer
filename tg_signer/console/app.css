@@ -1730,3 +1730,89 @@ tbody tr:last-child td {
   .editor-footer, .editor-header { padding: 12px; gap: 12px; }
   .editor-footer button { padding: 0 10px; font-size: 12px; }
 }
+
+.hint, .field small { color: var(--ink-soft); font-size: 12px; line-height: 1.6; }
+.field .select-label, .field label, .select-label, .config-note, .toolbar-note { font-size: 12px; }
+.field textarea {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  background: white;
+  border-radius: 7px;
+  padding: 9px 11px;
+  resize: vertical;
+}
+.field textarea.json-field { font-family: ui-monospace, monospace; }
+.rule-stack, .rule-step, .rule-grid, .result-list {
+  display: grid;
+  min-width: 0;
+  gap: 13px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.rule-card, .rule-step {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f3f4ed;
+  min-width: 0;
+}
+.rule-card > summary {
+  padding: 14px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--green-dark);
+  overflow-wrap: anywhere;
+}
+.rule-card > .rule-stack { padding: 2px 14px 16px; }
+.rule-step { background: var(--panel); padding: 12px; }
+.rule-step > .control-row:last-child { justify-content: flex-end; }
+.rule-grid { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); align-items: end; }
+.rule-grid .checkbox { min-height: 40px; }
+.rule-stack h4 { margin: 8px 0 2px; font-size: 14px; }
+.rule-stack > .text-button { justify-self: start; }
+.control-row > strong, .control-row > h4 { margin-right: auto; font-size: 14px; }
+.inline-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: end;
+}
+.inline-field button { min-height: 40px; }
+.result-list { font-size: 13px; gap: 8px; overflow-wrap: anywhere; }
+.result-row {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: white;
+  text-align: left;
+  color: var(--ink);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+button.result-row:hover { border-color: var(--green); }
+.dialog-body { grid-template-columns: minmax(0, 1fr); }
+
+/* 长规则滚动时也能直接校验、保存。 */
+.editor-panel { overflow: clip; }
+.editor-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--panel);
+  box-shadow: 0 -4px 14px rgb(31 43 35 / 4%);
+}
+#signer-form :is(input, textarea, select, button) { scroll-margin-block: 90px 130px; }
+input[type=checkbox] { accent-color: var(--green); }
+.checkbox { font-size: 12px; }
+.toast-region { bottom: auto; top: 16px; max-width: calc(100% - 44px); pointer-events: none; }
+.toast { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+@media (min-width: 991px) {
+  .config-sidebar { position: sticky; top: 18px; }
+}

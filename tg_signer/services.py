@@ -29,6 +29,7 @@ from tg_signer.config import (
     parse_sign_schedule,
 )
 from tg_signer.sign_record_store import SignRecordStore
+from tg_signer.utils import get_now
 
 ConfigKind = Literal["signer", "monitor", "automation"]
 
@@ -292,6 +293,16 @@ def load_config(kind: ConfigKind, name: str, workdir: Path | str) -> ConfigEntry
         cfg=cfg,
         yaml_source=yaml_source,
     )
+
+
+def preview_schedule(expression: str, *, daily: bool = False) -> dict:
+    now = get_now()
+    expr = parse_sign_schedule(expression) if daily else expression
+    iterator = croniter(expr, now)
+    return {
+        "timezone": str(now.tzinfo),
+        "times": [iterator.next(datetime).isoformat() for _ in range(5)],
+    }
 
 
 def _check_patterns(config: BaseJSONConfig) -> None:

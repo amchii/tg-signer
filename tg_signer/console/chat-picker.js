@@ -105,7 +105,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   const submit = $("#choose-chat");
   const refresh = $("#refresh-chats");
   const folders = $("#refresh-chat-folders");
-  let chats, selected, onPick;
+  let chats, selected, onPick, withTopics;
   let request = 0;
 
   function resetSelection() {
@@ -185,7 +185,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     selected = chat;
     submit.disabled = false;
     status.textContent = "";
-    if (!chat.is_forum && !String(chat.type).toLowerCase().includes("forum")) return;
+    if (!withTopics || (!chat.is_forum && !String(chat.type).toLowerCase().includes("forum"))) return;
     $("#topic-field").hidden = false;
     status.textContent = "正在获取话题…";
     try {
@@ -212,7 +212,10 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   $(".dialog-close", dialog).onclick = $("#cancel-chat").onclick = () => dialog.close();
   dialog.onclose = () => { request++; resetSelection(); };
 
-  return async (accounts, previous, callback) => {
+  return async (accounts, previous, callback, options = {}) => {
+    withTopics = options.topics ?? true;
+    $("#chat-title").textContent = options.title || "选择签到对话";
+    submit.textContent = options.title ? "选用对话" : "添加对话";
     populateAccounts(account, accounts);
     if (accounts.accounts.length === 1) account.value = accounts.accounts[0];
     if (accounts.accounts.includes(previous)) account.value = previous;

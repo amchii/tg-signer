@@ -171,3 +171,18 @@ def test_automation_preview_and_trigger_summary(client, api_settings, telegram_s
     result = client.get(CONFIGS + "/demo/triggers")
     assert result.json()[0]["count"] == 3 and result.json()[0]["outcome"] == "stop"
     assert not result.json()[1]["enabled"] and "sensitive" not in result.text
+
+
+def test_schedule_preview_in_server_timezone(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 1, 1, 11, 0, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr("tg_signer.services.get_now", lambda: now)
+    path = "/api/v1/actions/preview-schedule"
+    response = client.get(path, params={"expression": "06:05", "daily": True})
+    assert response.json()["times"][0] == "2026-01-02T06:05:00+08:00"
+    assert len(response.json()["times"]) == 5
+    cron = client.get(path, params={"expression": "*/5 * * * *"})
+    assert cron.json()["times"][0] == "2026-01-01T11:05:00+08:00"
+    assert client.get(path, params={"expression": "31 2 31 2 *"}).status_code == 422
+    assert client.get(path, params={"expression": "oops"}).status_code == 422
