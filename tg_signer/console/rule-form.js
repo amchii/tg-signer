@@ -1,5 +1,5 @@
 import { $, element as el, field } from "./ui.js";
-import { advanced, examples, scheduleFields } from "./config-fields.js";
+import { advanced, examples, revealExample, scheduleFields } from "./config-fields.js";
 
 const matches = { contains: "包含", exact: "完全相同", regex: "正则表达式", all: "全部消息" };
 const triggers = { message: "收到或编辑消息", timer: "定时", startup: "任务启动" };
@@ -366,11 +366,12 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     return detail;
   }
 
-  function append(rule) {
+  function append(rule, example = false) {
     rules.push(rule);
     opened.add(rule);
     redraw();
     const card = $(".rule-card:last-of-type", root);
+    if (example) return revealExample(card);
     const target = $(".chat-id, .rule-chat:required, input[aria-label='监听对话']", card);
     if (target) target.focus();
     else card.scrollIntoView({ block: "start" });
@@ -394,7 +395,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     if (!rules.length) {
       root.prepend(examples(ruleExamples(automation), (name, value) => {
         suggestName(name);
-        append(value);
+        append(value, true);
       }));
       root.append(note(automation ? "可以组合多个触发条件和动作，也可以导入已有配置。"
         : "每个监控项监听一个对话。可用「模拟消息」检查匹配和回复，不会发送消息。"));

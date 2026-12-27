@@ -104,8 +104,11 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     clearProblem();
     const changed = dirty();
     $("#dirty-indicator").hidden = !changed;
+    const saved = Boolean(selected && !changed);
+    $("#save-config").className = saved ? "button button-secondary" : "button button-primary";
+    $("#start-config").className = saved ? "button button-primary" : "button button-secondary";
     if (!selected) status.textContent = "先保存配置，再选择账户运行";
-    else if (changed) status.textContent = "修改尚未保存";
+    else status.textContent = changed ? "修改尚未保存" : "配置已保存";
     const lines = editor.value.split("\n").length;
     $("#editor-gutter").textContent = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
   }

@@ -208,11 +208,14 @@ def test_start_dialog_guides_to_config_and_login(console, telegram_server):
 
 def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
     page = console
+    page.set_viewport_size({"width": 375, "height": 812})
     page.click('.nav-item[href="#/configs"]')
     page.click("#save-config")
     expect(page.locator("#config-name")).to_be_focused()
     page.fill("#config-name", "早安")
     page.get_by_role("button", name="按钮签到").click()
+    expect(page.locator(".signer-chat .inline-field button")).to_be_focused()
+    expect(page.get_by_label("按钮文字", exact=True)).to_be_in_viewport()
     expect(page.locator("#config-name")).to_have_value("早安")
     expect(page.get_by_label("发送内容", exact=True)).to_have_value("/start")
     expect(page.get_by_label("按钮文字", exact=True)).to_have_value("签到")
@@ -252,6 +255,8 @@ def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
     expect(cron).to_have_value("0 8,16 * * *")
     expect(delay).to_be_visible()
     expect(delay).to_have_value("120")
+    expect(page.locator("#config-review")).to_contain_text("随机延迟 0–120 秒")
+    expect(page.locator("#start-config")).to_have_class("button button-primary")
     assert not any(
         isinstance(q, raw.functions.messages.SendMessage)
         for q in telegram_server.queries

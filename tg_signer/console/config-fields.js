@@ -10,10 +10,18 @@ export function advanced(label, active, ...children) {
 export function examples(items, onPick) {
   return el("div", { className: "config-examples" },
     el("div", { className: "control-row" },
-      el("strong", {}, "从示例开始"), el("small", { className: "hint" }, "点选填入表单，所有内容都能改")),
+      el("strong", {}, "从示例开始"), el("small", { className: "hint" }, "只填入草稿，不会发送消息")),
     el("div", { className: "example-grid" }, items.map(({ name, description, value }) =>
       el("button", { type: "button", "aria-label": "使用示例「" + name + "」" + description, onClick: () => onPick(name, value) },
         el("strong", {}, name), el("small", {}, description)))));
+}
+
+// 选示例后先展示整组内容，避免手机弹出键盘挡住刚填好的字段。
+export function revealExample(card) {
+  const first = card.querySelector(":scope > summary, .inline-field button");
+  first.focus({ preventScroll: true });
+  const { top } = card.getBoundingClientRect();
+  if (top < 64 || top > window.innerHeight / 2) card.scrollIntoView({ block: "start" });
 }
 
 const periods = [
@@ -75,7 +83,7 @@ export function scheduleFields(model, { signer = false, timezone, changed, previ
     const control = el("input", { type: fixed ? "number" : custom ? "text" : "time",
       required: true, min: fixed ? 1 : null, placeholder: custom ? "0 9 * * 1-5" : null });
     control.value = fixed ? interval : custom ? expression ?? "" : time;
-    const label = (signer ? "签到时间" : "执行时间") + " · " + (timezone || "服务端时区");
+    const label = (signer ? "签到时间" : "执行时间") + " · 服务端 " + (timezone || "时区");
     input.replaceChildren(field(fixed ? "固定间隔（秒）" : custom ? "Cron 表达式" : label, control));
     control.oninput = () => {
       if (fixed) {

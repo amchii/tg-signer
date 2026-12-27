@@ -1,5 +1,5 @@
 import { $, element as el, field } from "./ui.js";
-import { advanced, examples, scheduleFields } from "./config-fields.js";
+import { advanced, examples, revealExample, scheduleFields } from "./config-fields.js";
 
 const ACTIONS = ["发送普通文本", "发送 Dice 表情", "按文字点击按钮", "看图选择选项", "回复计算题"];
 const DICE = ["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"];
@@ -132,7 +132,8 @@ export function renderSignerForm(root, config, { changed, chooseChat, suggestNam
   function add(actions) {
     const chat = newChat({}, actions);
     config.chats.push(chat);
-    redrawChats(chat);
+    redrawChats(actions ? null : chat);
+    if (actions) revealExample(chats.lastElementChild);
   }
 
   function redrawChats(focus, initial = false) {

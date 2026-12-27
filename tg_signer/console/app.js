@@ -506,6 +506,7 @@ async function reviewTask() {
   review.hidden = true;
   effect.textContent = "";
   if (!name) return;
+  $("#task-name-help").textContent = "";
   effect.textContent = "正在读取配置…";
   try {
     const { payload } = await api(pathFor(kind, name));
@@ -942,6 +943,7 @@ async function submitTask(event) {
 }
 
 function bindEvents() {
+  document.addEventListener("click", () => $("#toast-region").replaceChildren(), true);
   $(".dialog-close", taskLogDialog).onclick = () => taskLogDialog.close();
   taskLogDialog.onclose = () => { logTask = null; };
   $("#task-log-refresh").onclick = () => loadTaskLog();
@@ -963,7 +965,10 @@ function bindEvents() {
     for (const item of items) item.checked = checked;
     $("#task-all-accounts").textContent = checked ? "取消全选" : "全选";
   };
-  $("#task-account").addEventListener("change", () => loadFolders());
+  $("#task-account").addEventListener("change", () => {
+    $("#account-help").textContent = "";
+    loadFolders();
+  });
   $("#task-folder").addEventListener("change", syncDialogCount);
   $("#reload-folders").addEventListener("click", () => loadFolders(true));
   $("#task-dialog").addEventListener("close", () => {

@@ -338,7 +338,7 @@ a:focus-visible {
   border-color: var(--line);
 }
 
-.button-danger-text {
+.button-danger-text, #delete-config {
   color: var(--red);
 }
 
@@ -1752,6 +1752,7 @@ tbody tr:last-child td {
 .config-actions { gap: 16px; }
 #config-kind a { white-space: nowrap; padding: 0 8px; }
 .config-list { max-height: 55vh; overflow-y: auto; }
+.config-list .toolbar-note { grid-column: 1 / -1; margin: 0; }
 .config-item { min-width: 0; gap: 6px; overflow-wrap: anywhere; }
 .config-item span:last-child { flex: none; }
 .config-sidebar, .editor-panel, .editor-wrap { min-width: 0; }
@@ -1795,7 +1796,11 @@ tbody tr:last-child td {
   .config-column { display: contents; }
   #config-review { order: 1; }
   .config-sidebar { min-height: auto; padding: 14px; }
-  .config-list { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 180px; }
+  .config-sidebar .eyebrow { display: none; }
+  .config-sidebar .panel-header { margin-bottom: 10px; }
+  .config-sidebar .panel-header h2 { font-size: 18px; margin: 0; }
+  .config-list { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 180px; margin-top: 10px; }
+  .config-files { margin-top: 10px; padding-top: 8px; }
   .config-item span:last-child { display: none; }
 }
 @media (max-width: 540px) {
@@ -1807,7 +1812,10 @@ tbody tr:last-child td {
   .editor-footer, .editor-header { padding: 12px; gap: 12px; }
   .editor-footer button { padding: 0 6px; font-size: 12px; min-height: 36px; }
   .editor-footer { display: block; padding: 8px 10px; }
-  .editor-footer > div { justify-content: space-between; gap: 3px; }
+  .editor-footer > div { gap: 5px; }
+  .editor-footer > div button { flex: auto; }
+  .config-actions { gap: 5px 14px; }
+  .config-layout .text-button { min-height: 28px; }
   #config-status { display: block; margin-bottom: 5px; }
   #config-kind { overflow: visible; }
   .editor-panel .field { min-width: 0; }
@@ -1948,6 +1956,7 @@ button.result-row:hover { border-color: var(--green); }
   box-shadow: 0 -4px 14px rgb(31 43 35 / 4%);
 }
 #signer-form :is(input, textarea, select, button) { scroll-margin-block: 90px 130px; }
+#signer-form :is(.signer-chat, .rule-card) { scroll-margin-top: 84px; }
 input[type=checkbox] { accent-color: var(--green); }
 .checkbox { font-size: 12px; }
 .toast-region { bottom: auto; top: 16px; max-width: calc(100% - 44px); pointer-events: none; }
