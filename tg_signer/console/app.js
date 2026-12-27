@@ -253,7 +253,7 @@ async function loadTasks(render = true) {
   if (stats) {
     const attempted = stats.days.reduce((sum, item) => sum + item.attempted, 0);
     const succeeded = stats.days.reduce((sum, item) => sum + item.succeeded, 0);
-    $("#overview-day").textContent = "今日签到  /  " + stats.today;
+    $("#overview-day").textContent = "今日签到 · 按对话统计  /  " + stats.today;
     $("#overview-outcome").textContent = attempted
       ? "成功 " + succeeded + " 次，失败 " + (attempted - succeeded) + " 次"
       : "今天还没有签到统计";
@@ -449,6 +449,7 @@ async function followAddress(initial = false) {
   currentHash = hash;
   const [page, tab] = hash.slice(2).split("/");
   const samePage = !initial && state.page === page;
+  if (changed && (!samePage || page === "configs")) window.scrollTo(0, 0);
   state.page = page;
   document.title = `${PAGE_META[page][0]} · tg-signer Console`;
   $$(".page").forEach((node) => node.classList.toggle("is-active", node.id === `page-${page}`));

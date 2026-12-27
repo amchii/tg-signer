@@ -263,3 +263,6 @@ def test_calendar_navigation_and_filtered_csv(console, tmp_path):
     path = tmp_path / "records.csv"
     info.value.save_as(path)
     assert len(path.read_text(encoding="utf-8").splitlines()) == 25
+    page.click(".nav-item[href='#/configs']")
+    expect(page.locator("#config-name")).to_be_visible()
+    assert page.evaluate("window.scrollY") == 0
