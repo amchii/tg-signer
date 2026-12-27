@@ -80,6 +80,9 @@ class TaskSpec:
     on_result: Callable[[SignResult], None] | None = field(
         default=None, repr=False, compare=False
     )
+    on_retry_ready: Callable[[asyncio.Event | None], None] | None = field(
+        default=None, repr=False, compare=False
+    )
     restored: bool = False
 
     @property
@@ -112,8 +115,25 @@ class ManagedTask:
     log: RunLog = field(default_factory=RunLog, repr=False)
     pause_requested: bool = False
     next_run_at: datetime | None = None
-    failed_targets: list = field(default_factory=list)
+    failed_targets: list[tuple[int, int | str, int | None]] = field(
+        default_factory=list
+    )
+    retry_event: asyncio.Event | None = field(default=None, repr=False)
     sign_summary: dict | None = None
+
+    @property
+    def can_retry(self) -> bool:
+        return bool(self.failed_targets) and (
+            not self.active
+            or (
+                self.status == "running"
+                and self.retry_event is not None
+                and not self.retry_event.is_set()
+            )
+        )
+
+    def set_retry_event(self, event: asyncio.Event | None) -> None:
+        self.retry_event = event
 
     def set_schedule(self, value: datetime | None) -> None:
         self.next_run_at = value
@@ -138,7 +158,7 @@ class ManagedTask:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "next_run_at": self.next_run_at,
-            "can_retry": bool(self.failed_targets) and not self.active,
+            "can_retry": self.can_retry,
             "result": self.result,
             "error": self.error,
             "warning": self.warning,
@@ -344,8 +364,11 @@ class TaskManager:
 
     async def retry_failed(self, task_id: str) -> ManagedTask:
         task = await self.get(task_id)
-        if task.active or not task.failed_targets:
-            raise TaskConflictError("仅支持重试已结束签到任务中的失败对话")
+        if not task.can_retry:
+            raise TaskConflictError("当前没有可重试的失败对话，请等待签到结束")
+        if task.retry_event is not None:
+            task.retry_event.set()
+            return task
         spec = replace(
             task.spec, mode="one_shot", options={"retry_targets": task.failed_targets}
         )
@@ -363,6 +386,7 @@ class TaskManager:
                 on_progress=managed.log.record,
                 on_schedule=managed.set_schedule,
                 on_result=managed.record_sign,
+                on_retry_ready=managed.set_retry_event,
                 restored=managed.user_id is not None
                 and managed.spec.mode == "persistent",
                 on_login=lambda user_id: self._bind_user(managed, user_id),
@@ -649,6 +673,7 @@ class WorkerRuntime:
                 worker.on_schedule = spec.on_schedule
                 worker.on_sign_result = spec.on_result
                 worker.retry_targets = spec.options.get("retry_targets")
+                worker.on_retry_ready = spec.on_retry_ready
                 if self.sign_log is not None:
                     worker.sign_progress = self.sign_log.record
                 return await worker.run(

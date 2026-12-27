@@ -1336,6 +1336,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
     context: UserSignerWorkerContext
     on_sign_result: Callable[[SignResult], None] | None = None
     retry_targets: list[tuple[int, ChatId, int | None]] | None = None
+    on_retry_ready: Callable[[asyncio.Event | None], None] | None = None
 
     def ensure_ctx(self) -> UserSignerWorkerContext:
         return UserSignerWorkerContext(
@@ -1634,6 +1635,22 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 resume=resume,
             )
 
+    async def _wait_for_retry(self, stop_event: asyncio.Event, seconds: float) -> bool:
+        """仅在等待下轮调度时接收重试，避免同账户、同配置启动第二个 Worker。"""
+        retry = asyncio.Event()
+        self.on_retry_ready(retry)
+        waiting = [asyncio.create_task(event.wait()) for event in (stop_event, retry)]
+        try:
+            await asyncio.wait(
+                waiting, timeout=seconds, return_when=asyncio.FIRST_COMPLETED
+            )
+            return retry.is_set() and not stop_event.is_set()
+        finally:
+            self.on_retry_ready(None)
+            for job in waiting:
+                job.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
+
     async def normal_run(
         self,
         num_of_dialogs=20,
@@ -1670,9 +1687,9 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         sign_record = self.load_sign_record()
         chat_ids = [chat.chat_id for _, chat in chats]
 
-        async def sign_once() -> SignResult:
-            result = SignResult(total=len(chats), failed_chats=[])
-            for index, chat in chats:
+        async def sign_once(targets: list[tuple[int, SignChatV3]]) -> SignResult:
+            result = SignResult(total=len(targets), failed_chats=[])
+            for index, chat in targets:
                 route_key = None
                 try:
                     route_key = await self.resolve_chat_route_key(chat)
@@ -1713,8 +1730,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 result.total,
                 result.succeeded,
             )
-            if self.on_sign_result:
-                self.on_sign_result(result)
             return result
 
         def need_sign(last_date_str):
@@ -1737,6 +1752,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             self.on_edited_message,
             filters.chat(chat_ids),
         )
+        retry_chats = None
+        next_run = None
         while stop_event is None or not stop_event.is_set():
             try:
                 async with self.client_session():
@@ -1753,7 +1770,19 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                             else str(now.date())
                         )
                         self.context = self.ensure_ctx()
-                        result = await sign_once() if need_sign(last_date) else None
+                        if retry_chats is not None:
+                            self.log_progress(
+                                f"仅重试上轮失败的 {len(retry_chats)} 个对话"
+                            )
+                            result = await sign_once(retry_chats)
+                            # 任务详情仍展示整轮汇总，日统计按实际尝试次数累计。
+                            result.total = len(chats)
+                        else:
+                            result = (
+                                await sign_once(chats) if need_sign(last_date) else None
+                            )
+                        if result and self.on_sign_result:
+                            self.on_sign_result(result)
                         resume = False
 
             except OSError as e:
@@ -1765,17 +1794,22 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
 
             if only_once:
                 return result
-            cron_it = croniter(self._validate_sign_at(config.sign_at), now)
-            next_run: datetime = cron_it.next(datetime) + timedelta(
-                seconds=random.randint(0, int(config.random_seconds))
-            )
+            if retry_chats is None:
+                cron_it = croniter(self._validate_sign_at(config.sign_at), now)
+                next_run = cron_it.next(datetime) + timedelta(
+                    seconds=random.randint(0, int(config.random_seconds))
+                )
             self.log_progress(f"下次运行时间: {next_run}")
             if self.on_schedule:
                 self.on_schedule(next_run)
-            if await self.sleep_or_stop(
-                stop_event,
-                max(0, (next_run - get_now()).total_seconds()),
-            ):
+            seconds = max(0, (next_run - get_now()).total_seconds())
+            retry_chats = None
+            if result and result.failed_targets and self.on_retry_ready and stop_event:
+                if await self._wait_for_retry(stop_event, seconds):
+                    retry_chats = [
+                        (i, config.chats[i]) for i, _, _ in result.failed_targets
+                    ]
+            elif await self.sleep_or_stop(stop_event, seconds):
                 break
             if self.on_schedule:
                 self.on_schedule(None)

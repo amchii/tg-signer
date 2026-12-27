@@ -1180,3 +1180,39 @@ def test_update_config_restores_running_only(settings, telegram_server):
         assert client.put(path + "?restart=true", json=cfg).status_code == 200
         assert client.get(task_path).json()["status"] == "paused"
         assert not SESSION_LEASES._states
+
+
+def test_live_retry_preserves_schedule_and_worker(settings, monkeypatch):
+    calls = []
+
+    async def sign(_self, chat):
+        calls.append(chat.chat_id)
+        if len(calls) == 2:
+            raise ValueError("offline failure")
+
+    monkeypatch.setattr(core.UserSigner, "sign_a_chat", sign)
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        configure(client, CHAT, 123)
+        task = client.post(
+            "/api/v1/tasks", json={"kind": "signer", "task_name": "daily"}
+        ).json()
+        path = "/api/v1/tasks/" + task["id"]
+        first = wait_task(client, path, lambda t: t["can_retry"])
+        assert first["result"]["outcome"] == "partial"
+        assert client.post(path + "/retry-failed").json()["id"] == task["id"]
+        success = wait_task(
+            client,
+            path,
+            lambda t: t["result"]["outcome"] == "success" and t["next_run_at"],
+        )
+        assert success["result"]["succeeded"] == 2 and calls == [
+            CHAT,
+            123,
+            123,
+        ]
+        assert success["next_run_at"] == first["next_run_at"]
+        assert client.post(path + "/retry-failed").status_code == 409
+        assert len(client.get("/api/v1/tasks").json()) == 1
+        stats = client.get("/api/v1/sign-records/stats").json()["days"][0]
+        assert stats["attempted"] == 3 and stats["succeeded"] == 2
+    assert not SESSION_LEASES._states
