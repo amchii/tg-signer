@@ -1,3 +1,4 @@
+import { msg, join, setText } from "./i18n.js";
 import { element as el, field } from "./ui.js";
 
 export function advanced(label, active, ...children) {
@@ -10,9 +11,10 @@ export function advanced(label, active, ...children) {
 export function examples(items, onPick) {
   return el("div", { className: "config-examples" },
     el("div", { className: "control-row" },
-      el("strong", {}, "从示例开始"), el("small", { className: "hint" }, "只填入草稿，不会发送消息")),
+      el("strong", {}, msg("startExample")), el("small", { className: "hint" }, msg("exampleHint"))),
     el("div", { className: "example-grid" }, items.map(({ name, description, value }) =>
-      el("button", { type: "button", "aria-label": "使用示例「" + name + "」" + description, onClick: () => onPick(name, value) },
+      el("button", { type: "button", "aria-label": msg("useExample", name, description),
+        onClick: () => onPick(String(name), value()) },
         el("strong", {}, name), el("small", {}, description)))));
 }
 
@@ -25,8 +27,8 @@ export function revealExample(card) {
 }
 
 const periods = [
-  ["*", "每天"], ["1-5", "周一至周五"], ["0,6", "周六和周日"],
-  ...[..."一二三四五六日"].map((day, i) => [String((i + 1) % 7), "每周" + day]),
+  ["*", msg("everyDay")], ["1-5", msg("weekdays")], ["0,6", msg("weekends")],
+  ...["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((day, i) => [String((i + 1) % 7), msg(day)]),
 ];
 
 function parseSchedule(value, signer) {
@@ -45,22 +47,22 @@ function cron(time, days) {
 
 export function scheduleLabel(value, signer = false) {
   const parsed = parseSchedule(value, signer);
-  if (!parsed) return value ? "Cron " + value : "未设置时间";
-  return periods.find(([id]) => id === parsed.days)[1] + " " + parsed.time;
+  if (!parsed) return value ? "Cron " + value : msg("timeUnset");
+  return join([periods.find(([id]) => id === parsed.days)[1], parsed.time], " ");
 }
 
 // 识别常见的周计划。打开表单时不改写原始时间或自定义表达式。
 export function scheduleFields(model, { signer = false, timezone, changed, previewCron }) {
   const key = signer ? "sign_at" : "cron";
   const initial = parseSchedule(model[key], signer);
-  const choices = [...periods, ["cron", "自定义 Cron"]];
-  if (!signer) choices.push(["interval", "固定间隔"], ["manual", "由动作安排"]);
+  const choices = [...periods, ["cron", msg("customCron")]];
+  if (!signer) choices.push(["interval", msg("fixedInterval")], ["manual", msg("byAction")]);
   const mode = el("select", {}, choices.map(([id, label]) => el("option", { value: id }, label)));
   mode.value = initial?.days ?? (signer || model[key] ? "cron" : model.interval_seconds ? "interval" : "manual");
   const input = el("div");
   const preview = el("button", {
     type: "button", className: "text-button", onClick: () => previewCron(model[key], signer),
-  }, signer ? "预览未来 5 次签到时间" : "预览时间");
+  }, signer ? msg("previewNext") : msg("previewTimes"));
   const help = el("small", { className: "hint" });
   let time = initial?.time || (signer ? "06:00" : "09:00");
   let interval = model.interval_seconds ?? 3600;
@@ -72,8 +74,8 @@ export function scheduleFields(model, { signer = false, timezone, changed, previ
     const fixed = period === "interval";
     const custom = period === "cron";
     preview.hidden = manual || fixed;
-    help.textContent = manual ? "由「安排下次触发」动作指定时间，没有安排时不执行。"
-      : custom ? "例如 0 9 * * 1-5 表示周一至周五 09:00。按服务端时区计算。" : "";
+    setText(help, manual ? msg("manualHint")
+      : custom ? msg("cronHint") : "");
     help.hidden = !help.textContent;
     input.hidden = manual;
     if (manual) {
@@ -83,8 +85,8 @@ export function scheduleFields(model, { signer = false, timezone, changed, previ
     const control = el("input", { type: fixed ? "number" : custom ? "text" : "time",
       required: true, min: fixed ? 1 : null, placeholder: custom ? "0 9 * * 1-5" : null });
     control.value = fixed ? interval : custom ? expression ?? "" : time;
-    const label = (signer ? "签到时间" : "执行时间") + " · 服务端 " + (timezone || "时区");
-    input.replaceChildren(field(fixed ? "固定间隔（秒）" : custom ? "Cron 表达式" : label, control));
+    const label = msg("withServer", signer ? msg("checkInTime") : msg("runTime"), timezone || msg("timeZone"));
+    input.replaceChildren(field(fixed ? msg("intervalSeconds") : custom ? msg("cronExpression") : label, control));
     control.oninput = () => {
       if (fixed) {
         interval = control.value;
@@ -111,5 +113,5 @@ export function scheduleFields(model, { signer = false, timezone, changed, previ
     else control.oninput();
   };
   return el("div", { className: "schedule-editor" },
-    el("div", { className: "schedule-fields" }, field("执行周期", mode), input, preview), help);
+    el("div", { className: "schedule-fields" }, field(msg("frequency"), mode), input, preview), help);
 }

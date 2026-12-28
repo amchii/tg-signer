@@ -1,3 +1,4 @@
+import { msg, join, localized, setText, setAttr, uiError, errorMessage } from "./i18n.js";
 import { $, $$, element, download, jsonText, previewSchedule } from "./ui.js";
 import { renderSignerForm } from "./signer-form.js";
 import { renderRules } from "./rule-form.js";
@@ -10,25 +11,33 @@ const templates = {
   automation: { rules: [] },
 };
 
-const nameExamples = { signer: "每日签到", monitor: "群内答疑", automation: "工作日提醒" };
+const nameExamples = { signer: msg("dailyName"), monitor: msg("groupHelp"), automation: msg("weekdayName") };
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw uiError(msg("invalidJson", error.message));
+  }
+}
 
 function fieldProblem(control) {
-  const label = control.getAttribute("aria-label");
+  const label = localized(() => control.getAttribute("aria-label"));
   const { validity } = control;
-  if (control.classList.contains("json-field")) return "请把「" + label + "」写成 JSON 对象，例如 {}。";
-  if (validity.rangeUnderflow) return "「" + label + "」不能小于 " + control.min + "。";
-  if (validity.stepMismatch) return "「" + label + "」请填写整数。";
-  if (validity.typeMismatch && control.type === "url") return "请填写完整的网址，例如 https://example.com/notify。";
-  if (control.matches(".chat-id, .rule-chat")) return "请选择对话，或填写数字 ID 或 @用户名。";
-  if (label === "发送内容") return "请填写实际签到指令，例如 /checkin。";
-  if (label === "按钮文字") return "请填写机器人按钮上的文字，例如 签到。";
-  if (label === "匹配内容") return "请填写要匹配的内容，或将匹配方式改为「全部消息」。";
-  return "请" + (validity.valueMissing ? "填写" : "检查") + "「" + label + "」。";
+  if (control.classList.contains("json-field")) return msg("fieldJson", label);
+  if (validity.rangeUnderflow) return msg("minValue", label, control.min);
+  if (validity.stepMismatch) return msg("integerField", label);
+  if (validity.typeMismatch && control.type === "url") return msg("urlInvalid");
+  if (control.matches(".chat-id, .rule-chat")) return msg("chatInvalid");
+  if (control.name === "sign-message") return msg("commandRequired");
+  if (control.name === "sign-button") return msg("buttonRequired");
+  if (control.name === "match-value") return msg("matchRequired");
+  return msg(validity.valueMissing ? "fillField" : "checkField", label);
 }
 
 export function pathFor(kind, name) {
   if (!Object.hasOwn(templates, kind) || !name || name === "." || name === ".." || /[\\/]/.test(name)) {
-    throw new Error("请检查配置类型和名称");
+    throw uiError(msg("configInvalid"));
   }
   return "/api/v1/configs/" + kind + "/" + encodeURIComponent(name);
 }
@@ -58,7 +67,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   }
 
   function confirmDiscard() {
-    return !dirty() || confirm("当前配置有未保存修改，确定放弃这些修改吗？");
+    return !dirty() || confirm(msg("discardChanges"));
   }
 
   function leave() {
@@ -89,7 +98,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     }
     control.setAttribute("aria-describedby", problem.id);
     control.setAttribute("aria-invalid", "true");
-    problem.textContent = message;
+    setText(problem, message);
     control.after(problem);
     control.focus({ preventScroll: true });
     control.scrollIntoView({ block: "center" });
@@ -97,7 +106,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
 
   function failAt(control, message) {
     markProblem(control, message);
-    throw new Error(message);
+    throw uiError(message);
   }
 
   function updateDraft() {
@@ -107,8 +116,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     const saved = Boolean(selected && !changed);
     $("#save-config").className = saved ? "button button-secondary" : "button button-primary";
     $("#start-config").className = saved ? "button button-primary" : "button button-secondary";
-    if (!selected) status.textContent = "先保存配置，再选择账户运行";
-    else status.textContent = changed ? "修改尚未保存" : "配置已保存";
+    if (!selected) setText(status, msg("saveFirst"));
+    else setText(status, changed ? msg("pendingChanges") : msg("saved"));
     const lines = editor.value.split("\n").length;
     $("#editor-gutter").textContent = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
   }
@@ -131,9 +140,9 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     if (mode === "yaml") return editor.value;
     const invalid = $(".json-field:invalid", form);
     if (invalid) failAt(invalid, fieldProblem(invalid));
-    const payload = JSON.parse(editor.value);
+    const payload = parseJson(editor.value);
     if (!payload || Array.isArray(payload) || typeof payload !== "object") {
-      throw new Error("配置顶层必须是 JSON 对象");
+      throw uiError(msg("objectRequired"));
     }
     return payload;
   }
@@ -145,7 +154,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
         type: "button",
         onClick: () => { if (confirmDiscard()) refresh(kind, name); },
       }, element("span", {}, name), element("span", {}, kind.toUpperCase())));
-    if (!buttons.length) buttons.push(element("p", { className: "toolbar-note" }, "暂无配置，保存后会列在这里。"));
+    if (!buttons.length) buttons.push(element("p", { className: "toolbar-note" }, msg("noConfigs")));
     $("#config-list").replaceChildren(...buttons);
   }
 
@@ -162,11 +171,11 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       }
       if (id === request) await open(accounts);
     } catch (error) {
-      if (id === request) toast(error.message, true);
+      if (id === request) toast(errorMessage(error), true);
     }
   }
 
-  function chooseChat(callback, options = { title: "选择对话", topics: false }) {
+  function chooseChat(callback, options = { title: msg("selectChat"), topics: false }) {
     return withAccount((accounts) => pickChat(accounts, discovery?.account, (chat, source) => {
       discovery = source;
       callback(chat);
@@ -187,12 +196,12 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
 
   function display(next) {
     if (next === "form") {
-      const config = JSON.parse(editor.value);
+      const config = parseJson(editor.value);
       const controls = { changed: writeDraft, chooseChat, chooseMembers, suggestName, previewCron, timezone: settings.timezone };
       if (kind !== "signer") {
         renderRules(form, kind, config, controls);
       } else if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
-        throw new Error("请检查 JSON 中的 chats 和 actions 列表");
+        throw uiError(msg("chatArray"));
       } else renderSignerForm(form, config, controls);
       reviewDraft(config);
     } else {
@@ -210,10 +219,10 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     }
     form.hidden = mode !== "form";
     $(".editor-wrap").hidden = !form.hidden;
-    editor.setAttribute("aria-label", mode === "yaml" ? "YAML 配置内容" : "JSON 配置内容");
-    $("#config-note").textContent = kind === "automation"
-      ? "新配置按提交格式保存，已有配置沿用原文件格式。编辑 YAML 原文可保留注释。"
-      : "复制和备份只包含任务配置，不含账户、记录和运行状态。";
+    setAttr(editor, "aria-label", mode === "yaml" ? msg("yamlConfig") : msg("jsonConfig"));
+    setText($("#config-note"), kind === "automation"
+      ? msg("yamlFormatHint")
+      : msg("backupScope"));
     updateDraft();
   }
 
@@ -227,14 +236,14 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   function setDraft(entry = null) {
     selected = entry?.name || null;
     nameField.value = selected || "";
-    nameField.placeholder = "例如 " + nameExamples[kind];
+    setAttr(nameField, "placeholder", msg("exampleName", nameExamples[kind]));
     nameField.readOnly = Boolean(selected);
     originalText = jsonText(entry?.payload || templates[kind]);
     originalYaml = entry?.yaml_source ?? null;
     yamlDraft = originalYaml !== null ? { text: originalText, source: originalYaml } : null;
     editor.value = originalYaml ?? originalText;
     display(originalYaml !== null ? "yaml" : preferred[kind]);
-    if (selected) status.textContent = entry.updated_from_old ? "已迁移为当前配置格式" : "配置已加载";
+    if (selected) setText(status, entry.updated_from_old ? msg("migrated") : msg("configLoaded"));
     renderList();
   }
 
@@ -270,8 +279,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       selected = null;
       leave();
       if (name) renderList();
-      $("strong", loadError).textContent = name ? "无法加载配置「" + name + "」" : "无法加载配置列表";
-      $("span", loadError).textContent = error.message;
+      setText($("strong", loadError), name ? msg("cannotLoad", name) : msg("cannotList"));
+      setText($("span", loadError), errorMessage(error));
       loadError.hidden = false;
     } finally {
       if (id === request) layout.inert = editor.readOnly = false;
@@ -308,16 +317,16 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
 
   function validatedDraft(requireName = true) {
     const name = nameField.value.trim();
-    if (requireName && !name) failAt(nameField, "请给配置起个名字，例如「" + nameExamples[kind] + "」。");
+    if (requireName && !name) failAt(nameField, msg("needName", nameExamples[kind]));
     if (requireName && (name === "." || name === ".." || /[\\/]/.test(name))) {
-      failAt(nameField, "名称不能是 . 或 ..，也不能包含斜杠或反斜杠。");
+      failAt(nameField, msg("badName"));
     }
     if (mode === "form") {
       if (kind === "signer" && !$(".signer-chat", form)) {
-        failAt($("#add-chat"), "请选择签到对话，也可以手动添加或使用上面的示例。");
+        failAt($("#add-chat"), msg("needSignChat"));
       }
       const empty = $(".action-list:empty + .add-action", form);
-      if (empty) failAt(empty, "请至少添加一个签到动作，例如发送普通文本。");
+      if (empty) failAt(empty, msg("needAction"));
       for (const control of $$("input, select, textarea", form)) {
         if (!control.validity.valid) failAt(control, fieldProblem(control));
         if (control.matches(".rule-chat:required") && !control.value.trim()) failAt(control, fieldProblem(control));
@@ -333,17 +342,17 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     const id = request;
     const { name, body, path } = validatedDraft();
     if (!selected && entries.some((entry) => entry.name === name)
-        && !confirm("已存在配置 " + name + "，确定覆盖吗？")) return;
+        && !confirm(msg("overwriteConfig", name))) return;
     const tasks = await api("/api/v1/tasks");
     if (id !== request) return;
     const active = tasks.filter((task) => task.kind === kind && task.task_name === name
       && ["running", "starting", "stopping"].includes(task.status));
     if (active.some((task) => task.mode === "one_shot" || task.status === "stopping")) {
-      throw new Error("请等待一次性任务或停止中的任务结束后再保存");
+      throw uiError(msg("waitTasks"));
     }
     if (active.length) {
-      const warning = kind === "automation" ? "启动触发器将再次执行。" : "";
-      if (!confirm("配置正在使用。保存并重启 " + active.length + " 个运行中持久任务？已暂停的任务将保持暂停。" + warning)) return;
+      const warning = kind === "automation" ? msg("startupWarning") : "";
+      if (!confirm(msg("restartOnSave", active.length, warning))) return;
     }
     const content = selected && yamlDraft?.text === editor.value ? yamlDraft.source : body;
     const entry = await api(path + (active.length ? "?restart=true" : ""), { method: "PUT", body: content });
@@ -352,15 +361,15 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     if (id !== request) return;
     entries = list;
     setDraft(entry);
-    status.textContent = active.length ? "配置已保存，相关任务已重启" : "配置已保存，可选择账户运行";
-    toast("配置 " + name + " 已保存");
+    setText(status, active.length ? msg("savedRestarted") : msg("readyToRun"));
+    toast(msg("configSaved", name));
     return name;
   }
 
   async function launch(oneShot) {
     let name = selected;
     if (!name || dirty()) {
-      if (!confirm("启动前需要保存当前配置，保存并继续吗？")) return;
+      if (!confirm(msg("saveContinue"))) return;
       name = await save();
     }
     if (name) await openTaskDialog(oneShot, name, { kind, ...discovery });
@@ -368,28 +377,28 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
 
   async function rename() {
     if (!selected || !confirmDiscard()) return;
-    const name = prompt("输入新名称，关联的签到记录或自动化状态将一起移动。", selected)?.trim();
+    const name = prompt(msg("renamePrompt"), selected)?.trim();
     if (!name || name === selected) return;
     const id = request;
     await api(pathFor(kind, selected) + "/rename", { method: "POST", body: { name } });
     if (id !== request) return;
     selected = name;
     await refresh(kind);
-    toast("已重命名为 " + name);
+    toast(msg("renamed", name));
   }
 
   async function remove() {
-    if (!selected || !confirm("确定删除配置「" + selected + "」？此操作不可撤销。")) return;
+    if (!selected || !confirm(msg("deleteConfirm", selected))) return;
     const id = request;
     await api(pathFor(kind, selected), { method: "DELETE" });
     if (id !== request) return;
-    toast("已删除配置 " + selected);
+    toast(msg("deleted", selected));
     selected = null;
     await refresh(kind);
   }
 
   function copy() {
-    const name = prompt("为当前草稿的副本命名", nameField.value + "-copy")?.trim();
+    const name = prompt(msg("copyName"), nameField.value + "-copy")?.trim();
     if (!name) return;
     selected = null;
     nameField.readOnly = false;
@@ -401,37 +410,37 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   }
 
   async function backup() {
-    if (!confirm("将下载全部已保存的任务配置，可能包含推送密钥或请求头。请妥善保管备份文件。")) return;
+    if (!confirm(msg("confirmBackup"))) return;
     const configs = [];
     for (const { kind: type, name } of (await loadAllConfigs()).flat()) {
       const entry = await api(pathFor(type, name));
       configs.push({ kind: type, name, content: entry.yaml_source ?? entry.payload });
     }
-    if (!configs.length) throw new Error("暂无可备份的配置");
+    if (!configs.length) throw uiError(msg("emptyBackup"));
     download("tg-signer-configs.json", jsonText({ version: 1, configs }), "application/json");
   }
 
   async function restore(text) {
-    const data = JSON.parse(text);
+    const data = parseJson(text);
     if (data.version !== 1 || !Array.isArray(data.configs) || !data.configs.length) {
-      throw new Error("请选择由「全部备份」生成的 JSON 文件");
+      throw uiError(msg("backupInvalid"));
     }
     const drafts = data.configs.map(({ kind, name, content }) => ({
       path: pathFor(kind, name.trim()), body: content, label: kind + "/" + name,
     }));
-    if (new Set(drafts.map((item) => item.path)).size !== drafts.length) throw new Error("备份中存在同名配置，请先检查文件");
+    if (new Set(drafts.map((item) => item.path)).size !== drafts.length) throw uiError(msg("backupDuplicates"));
     const existing = new Set((await loadAllConfigs()).flat().map((item) => pathFor(item.kind, item.name)));
     const conflicts = drafts.filter(({ path }) => existing.has(path));
-    const overwrite = conflicts.length && confirm("有 " + conflicts.length + " 个同名配置。确定覆盖？取消将跳过同名配置。");
+    const overwrite = conflicts.length && confirm(msg("overwriteConflicts", conflicts.length));
     const chosen = drafts.filter(({ path }) => overwrite || !existing.has(path));
-    if (!chosen.length) return toast("没有需要恢复的配置");
-    if (!confirm("将恢复 " + chosen.length + " 个配置，不会启动任务。确定继续？")) return;
+    if (!chosen.length) return toast(msg("nothingToRestore"));
+    if (!confirm(msg("confirmRestore", chosen.length))) return;
     // 整份备份先校验，再逐份恢复。遇到在用配置时给出具体名称。
     for (const { path, body, label } of chosen) {
       try {
         await api(path + "/validate", { method: "POST", body });
       } catch (error) {
-        throw new Error(label + " 校验未通过，未写入任何配置。" + error.message);
+        throw uiError(msg("restoreInvalid", label, errorMessage(error)));
       }
     }
     const failed = [];
@@ -439,12 +448,12 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       try {
         await api(path, { method: "PUT", body });
       } catch (error) {
-        failed.push(label + " · " + error.message);
+        failed.push(join([label, errorMessage(error)], " · "));
         if (error.status === 401) break;
       }
     }
-    if (failed.length) alert("以下配置未能恢复\n" + failed.join("\n"));
-    else toast("已恢复 " + chosen.length + " 个配置");
+    if (failed.length) alert([msg("restoreFailed"), ...failed].join("\n"));
+    else toast(msg("restored", chosen.length));
     await refresh(kind);
   }
 
@@ -454,15 +463,15 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     if (id !== request) return;
     if (fileInput.dataset.action === "restore") return restore(text);
     const isYaml = /\.ya?ml$/i.test(file.name);
-    if (isYaml && kind !== "automation") throw new Error("请在自动化页导入 YAML 文件");
-    const body = isYaml ? text : JSON.parse(text);
+    if (isYaml && kind !== "automation") throw uiError(msg("yamlImport"));
+    const body = isYaml ? text : parseJson(text);
     const result = await api(pathFor(kind, "draft") + "/validate", { method: "POST", body });
     if (id !== request) return;
     newConfig();
     nameField.value = file.name.replace(/\.[^.]+$/, "");
     editor.value = isYaml ? text : jsonText(result.payload);
     display(isYaml ? "yaml" : mode);
-    status.textContent = "已导入草稿，确认名称和内容后保存";
+    setText(status, msg("imported"));
   }
 
   function action(run) {
@@ -476,10 +485,10 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
         if (id === request) {
           const cronFields = $$('.schedule-editor input[type="text"]', form);
           if (error.code === "invalid_schedule" && cronFields.length === 1) {
-            markProblem(cronFields[0], "请检查 Cron 格式，例如 0 9 * * 1-5。也可以改选常用周期。");
+            markProblem(cronFields[0], msg("invalidCron"));
           }
-          status.textContent = error.message;
-          if (!problem.isConnected) toast(error.message, true);
+          setText(status, errorMessage(error));
+          if (!problem.isConnected) toast(errorMessage(error), true);
         }
       } finally {
         if (id === request) layout.inert = editor.readOnly = false;
@@ -507,8 +516,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   $("#validate-config").onclick = action(async () => {
     const { path, body } = validatedDraft(false);
     await api(path + "/validate", { method: "POST", body });
-    status.textContent = "格式检查通过，未保存或运行";
-    toast(status.textContent);
+    setText(status, msg("validDraft"));
+    toast(msg("validDraft"));
   });
   $("#export-config").onclick = action(() => {
     const { name, body } = validatedDraft();

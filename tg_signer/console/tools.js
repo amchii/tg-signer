@@ -1,6 +1,7 @@
+import { msg, join, setText, errorMessage } from "./i18n.js";
 import { $, $$, element, previewSchedule } from "./ui.js";
 
-const actions = { send: "发送消息", schedule: "创建定时消息", members: "查询成员", topics: "查询话题" };
+const actions = { send: msg("sendMessage"), schedule: msg("createScheduled"), members: msg("lookupMembers"), topics: msg("lookupTopics") };
 const row = (...items) => element("div", { className: "result-row" }, ...items);
 const hint = (text) => element("small", { className: "hint" }, text);
 
@@ -23,11 +24,11 @@ export function createTools({ api, toast, populateAccounts, pickChat, openTaskLo
     $("#tool-emoji-field").hidden = !dice;
     $("#tool-text-field").hidden = !(content.required = page === "schedule" || (page === "send" && !dice));
     $("#tool-keyword").disabled = page !== "members" || $("#tool-admin").checked;
-    submit.textContent = actions[page];
+    setText(submit, actions[page]);
   }
 
   function clear() {
-    result.replaceChildren(hint("提交操作后，结果将显示在这里。"));
+    result.replaceChildren(hint(msg("toolInitial")));
   }
 
   function resetChat() {
@@ -62,43 +63,43 @@ export function createTools({ api, toast, populateAccounts, pickChat, openTaskLo
         }
       }
       if (!data.accounts.length) {
-        result.replaceChildren(element("a", { href: "#/accounts", className: "text-button" }, "请先添加 Telegram 账户 →"));
+        result.replaceChildren(element("a", { href: "#/accounts", className: "text-button" }, msg("addAccountFirst")));
       }
       form.inert = !data.accounts.length;
     } catch (error) {
-      result.textContent = error.message;
+      setText(result, errorMessage(error));
     }
   }
 
   function render(data, action) {
     if (action === "send") {
       const deletion = $("#tool-delete").value;
-      result.replaceChildren(row("消息已发送" + (deletion ? "并已删除" : ""),
-        hint("对话 " + chat.value + (data.message?.id ? " · 消息 ID " + data.message.id : ""))));
+      result.replaceChildren(row(msg(deletion ? "sentDeleted" : "sent"),
+        hint(join([msg("chatById", chat.value), data.message?.id && msg("messageId", data.message.id)].filter(Boolean), " · "))));
       return;
     }
     if (action === "schedule" && data.id) {
-      result.replaceChildren(row("定时消息已提交后台处理",
-        element("button", { type: "button", className: "text-button", onClick: () => openTaskLog(data) }, "查看任务日志")));
+      result.replaceChildren(row(msg("queued"),
+        element("button", { type: "button", className: "text-button", onClick: () => openTaskLog(data) }, msg("viewLog"))));
       return;
     }
     const list = data.members || data.topics || data.scheduled || data.messages || [];
     const items = list.map((item) => {
       if (action === "members") return row([item.first_name, item.last_name, item.username && "@" + item.username].filter(Boolean).join(" "),
-        hint("ID " + item.id + (item.is_bot ? " · 机器人" : "")));
-      if (action === "topics") return row(item.name, hint("话题 ID " + item.id),
+        hint(join(["ID " + item.id, item.is_bot && msg("bot")].filter(Boolean), " · ")));
+      if (action === "topics") return row(item.name, hint(msg("topicById", item.id)),
         element("button", { type: "button", className: "text-button", onClick: () => {
           topic.value = item.id;
           location.hash = "#/tools";
-        } }, "在此话题发消息 →"));
-      return row(item.text || item.caption || "非文本消息", hint(item.at || item.date || "时间未知"));
+        } }, msg("sendToTopic")));
+      return row(item.text || item.caption || msg("nonText"), hint(item.at || item.date || msg("unknownTime")));
     });
-    result.replaceChildren(hint(items.length ? "共 " + items.length + " 条" : "没有查询到结果"), ...items);
+    result.replaceChildren(hint(items.length ? msg("resultsCount", items.length) : msg("noResults")), ...items);
   }
 
   async function perform(action) {
     if (!account.value || !chat.value.trim()) {
-      result.textContent = "请先选择账户并填写对话";
+      setText(result, msg("requireChat"));
       return;
     }
     const sending = action === "send" || action === "schedule";
@@ -122,10 +123,10 @@ export function createTools({ api, toast, populateAccounts, pickChat, openTaskLo
           const delay = $("#tool-delete").value;
           body.delete_after = delay === "" ? null : Number(delay);
         }
-        const operation = action === "send" ? "立即发送消息" : "创建 " + body.next_times + " 条定时消息";
-        const destination = target.chat_id + (topic.value ? " · 话题 " + topic.value : "");
-        if (!confirm("确定使用账户 " + target.account + " 向 " + destination + " " + operation + "？")) return;
-        result.textContent = body.delete_after ? "正在发送并等待删除…" : "正在提交…";
+        const operation = action === "send" ? msg("sendNow") : msg("scheduleCount", body.next_times);
+        const destination = target.chat_id + (topic.value ? " · " + msg("topicNumber", topic.value) : "");
+        if (!confirm(msg("sendConfirm", target.account, destination, operation))) return;
+        setText(result, body.delete_after ? msg("sendingDelete") : msg("submitting"));
         data = await api("/api/v1/actions/" + method, { method: "POST", body });
       } else {
         const params = new URLSearchParams(target);
@@ -134,15 +135,15 @@ export function createTools({ api, toast, populateAccounts, pickChat, openTaskLo
           params.set("admin", $("#tool-admin").checked);
           params.set("query", $("#tool-keyword").value);
         }
-        result.textContent = "正在查询 Telegram…";
+        setText(result, msg("queryingTelegram"));
         data = await api("/api/v1/actions/" + action + "?" + params);
       }
       if (id === request) render(data, action);
-      else if (sending) toast("消息操作已提交 · " + target.chat_id);
+      else if (sending) toast(msg("toolSubmitted", target.chat_id));
     } catch (error) {
-      const message = error.message + (sending && (!error.status || error.status >= 500)
-        ? "。请先检查 Telegram 中是否已发送或排期，再决定是否重试。" : "");
-      if (id === request) result.textContent = message;
+      const message = sending && (!error.status || error.status >= 500)
+        ? join([errorMessage(error), msg("checkTelegram")]) : errorMessage(error);
+      if (id === request) setText(result, message);
       else if (sending) toast(message, true);
     } finally {
       if (id === request) form.inert = false;
@@ -156,7 +157,7 @@ export function createTools({ api, toast, populateAccounts, pickChat, openTaskLo
       chat.value = target.chat_id;
       topic.value = target.message_thread_id || "";
       $("#tool-chat-label").textContent = target.name;
-    }, { title: "选择对话", topics: ["send", "schedule"].includes(page) });
+    }, { title: msg("selectChat"), topics: ["send", "schedule"].includes(page) });
   };
   account.onchange = () => { chat.value = ""; resetChat(); };
   chat.oninput = resetChat;

@@ -19,7 +19,12 @@ expect = playwright.expect
 
 
 @pytest.fixture
-def console(tmp_path, monkeypatch, telegram_server, request):
+def console_locale():
+    return "zh-CN"
+
+
+@pytest.fixture
+def console(tmp_path, monkeypatch, telegram_server, request, console_locale):
     monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     settings = ApiSettings(
@@ -72,7 +77,9 @@ def console(tmp_path, monkeypatch, telegram_server, request):
                 pytest.skip("浏览器测试需要 Chromium")
             browser = driver.chromium.launch(executable_path=executable)
             try:
-                page = browser.new_page(viewport={"width": 1360, "height": 900})
+                page = browser.new_page(
+                    viewport={"width": 1360, "height": 900}, locale=console_locale
+                )
                 page.set_default_timeout(6000)
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -85,6 +92,102 @@ def console(tmp_path, monkeypatch, telegram_server, request):
                 assert not errors
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("console_locale", ["en-US"])
+def test_language_preference_and_token(console):
+    page = console
+    expect(page.locator("html")).to_have_attribute("lang", "en")
+    expect(page.locator("#page-title")).to_have_text("Overview")
+    page.click("#change-token")
+    page.fill("#api-token", TOKEN)
+    page.check("#remember-token")
+    page.click("#auth-form .language-switch")
+    expect(page.locator("#auth-title")).to_have_text("连接到 tg-signer")
+    expect(page.locator("#api-token")).to_have_value(TOKEN)
+    expect(page.locator("#remember-token")).to_be_checked()
+    page.click("#auth-form button[type=submit]")
+    expect(page.locator(".app-shell")).to_be_visible()
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+    expect(page.locator("#page-title")).to_have_text("概览")
+    page.click(".topbar .language-switch")
+    page.click("#change-token")
+    expect(page.locator("#auth-title")).to_have_text("Connect to tg-signer")
+
+
+def test_switch_language_preserves_draft_and_validation(console):
+    page = console
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.click('.nav-item[href="#/configs"]')
+    page.get_by_role("button", name="按钮签到").click()
+    page.fill("#config-name", "我的任务")
+    page.get_by_label("执行周期", exact=True).select_option("1-5")
+    page.click("#validate-config")
+    expect(page.locator("#config-error")).to_contain_text("@用户名")
+    page.click(".topbar .language-switch")
+    expect(page.locator("#config-error")).to_contain_text("@username")
+    expect(page.locator("#config-name")).to_have_value("我的任务")
+    expect(page.get_by_label("Button text", exact=True)).to_have_value("签到")
+    expect(page.get_by_label("Repeat", exact=True)).to_have_value("1-5")
+    expect(page.locator("#config-review")).to_contain_text("Weekdays")
+    page.locator(".chat-id").fill("@example_bot")
+    page.get_by_text("Preview next 5 check-ins").click()
+    expect(page.locator("dialog[open] .result-row")).to_have_count(5)
+    page.click("dialog[open] .language-switch")
+    expect(page.locator("dialog[open] .result-row")).to_have_count(5)
+    page.click("dialog[open] .dialog-close")
+    expect(page.locator("#config-review")).to_contain_text("周一至周五")
+    page.click("#json-mode")
+    editor = page.locator("#config-editor")
+    draft = editor.input_value() + "\n"
+    editor.fill(draft)
+    page.click(".topbar .language-switch")
+    expect(editor).to_have_value(draft)
+    editor.fill("{")
+    page.click("#validate-config")
+    expect(page.locator("#config-status")).to_contain_text("Invalid JSON")
+    page.click(".topbar .language-switch")
+    expect(page.locator("#config-status")).to_contain_text("JSON 格式有误")
+    expect(editor).to_have_value("{")
+
+
+def test_switch_language_in_monitor_simulation(console):
+    page = console
+    page.click('.setup-options a[href="#/configs/monitor"]')
+    page.click(".topbar .language-switch")
+    page.get_by_role("button", name="Keyword reply").click()
+    page.get_by_label("Chat to monitor", exact=True).fill("@example")
+    page.click("#preview-config")
+    view = page.get_by_role("dialog", name="Simulate message")
+    expect(view.get_by_label("Message text")).to_have_value("opening hours")
+    view.get_by_text("Test match").click()
+    expect(view.locator(".result-list")).to_contain_text("Monitor 1")
+    view.locator(".language-switch").click()
+    view = page.get_by_role("dialog", name="模拟消息")
+    expect(view.get_by_label("消息文本")).to_have_value("opening hours")
+    expect(view.locator(".result-list")).to_contain_text("监控项 1")
+    expect(view.locator(".result-list")).to_contain_text("We’re open")
+    view.locator(".dialog-close").click()
+    expect(page.locator("#config-review")).to_contain_text("包含“opening hours”")
+
+
+@pytest.mark.parametrize("console", [()], indirect=True)
+def test_language_switch_preserves_specific_login_error(console):
+    page = console
+    message = "验证码已过期，请重新登录"
+    page.route(
+        "**/api/v1/accounts/login",
+        lambda route: route.fulfill(
+            status=410, json={"error": {"code": "login_expired", "message": message}}
+        ),
+    )
+    page.click("#first-account")
+    page.fill("#login-value", "+12025550123")
+    page.click("#submit-login")
+    expect(page.locator("#login-error")).to_have_text(message)
+    page.click("#login-dialog .language-switch")
+    expect(page.locator("#login-error")).to_contain_text("verification code expired")
 
 
 @pytest.mark.parametrize("console", [()], indirect=True)
@@ -424,6 +527,13 @@ def test_yaml_draft_and_backup(console, tmp_path):
     expect(page.locator("#yaml-mode")).to_be_visible()
     page.fill("#config-name", "sample")
     page.click("#yaml-mode")
+    page.get_by_label("YAML 配置内容").fill("rules: [")
+    page.click("#validate-config")
+    expect(page.locator("#config-status")).to_contain_text("YAML 格式错误")
+    page.click(".topbar .language-switch")
+    expect(page.get_by_label("YAML configuration")).to_have_value("rules: [")
+    expect(page.locator("#config-status")).to_contain_text("Invalid YAML at line")
+    page.click(".topbar .language-switch")
     text = "# 保留注释\nrules: []\n"
     page.get_by_label("YAML 配置内容").fill(text)
     page.click("#save-config")

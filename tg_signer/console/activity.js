@@ -1,3 +1,4 @@
+import { msg, join, localized, setText, errorMessage } from "./i18n.js";
 import { $, element as el, field, dialog, download } from "./ui.js";
 
 function option(value, label) {
@@ -43,7 +44,8 @@ export function createRecords({ api, refresh }) {
   function renderCalendar(range) {
     const date = atMidnight(month + "-01");
     $("#current-month").textContent = month;
-    const items = [..."一二三四五六日"].map((day) => el("span", {}, day));
+    const items = ["weekMon", "weekTue", "weekWed", "weekThu", "weekFri", "weekSat", "weekSun"]
+      .map((key) => el("span", {}, msg(key)));
     const offset = (date.getUTCDay() + 6) % 7;
     for (let i = 0; i < offset; i++) items.push(el("span"));
     const days = new Map();
@@ -56,7 +58,8 @@ export function createRecords({ api, refresh }) {
     while (dateKey(date).startsWith(month)) {
       const day = dateKey(date);
       const status = days.get(day);
-      const label = day + (status?.signed ? " 已签到" : "") + (status?.failed ? " 失败 " + status.failed : "");
+      const label = join([day, status?.signed ? msg("daySigned") : "",
+        status?.failed ? msg("dayFailed", status.failed) : ""]);
       items.push(el("button", {
         className: [status?.failed ? "has-failure" : status?.signed ? "has-record" : "", day === today ? "is-today" : ""].join(" "),
         type: "button", title: label, "aria-label": label, "aria-pressed": focusedDay === day, disabled: !status,
@@ -90,31 +93,31 @@ export function createRecords({ api, refresh }) {
       return el("div", {}, note(label), el("strong", {}, value));
     }
     $("#record-metrics").replaceChildren(
-      metric("有签到记录的天数", dates.size),
-      metric("连续签到天数", streak),
-      metric("对话成功率", attempted ? (100 * succeeded / attempted).toFixed(1) + "%" : "—"),
-      metric("成功 / 尝试", attempted ? succeeded + " / " + attempted : "—"));
+      metric(msg("daysChecked"), dates.size),
+      metric(msg("streak"), streak),
+      metric(msg("successRate"), attempted ? (100 * succeeded / attempted).toFixed(1) + "%" : "—"),
+      metric(msg("attempts"), attempted ? succeeded + " / " + attempted : "—"));
   }
 
   function renderPage() {
     const total = Math.ceil(filtered.length / pageSize);
     page = Math.min(page, Math.max(total - 1, 0));
-    pages.textContent = total ? "第 " + (page + 1) + " / " + total + " 页" : "";
+    setText(pages, total ? msg("pageNumber", page + 1, total) : "");
     $("#record-prev").disabled = page === 0;
     $("#record-next").disabled = page + 1 >= total;
-    $("#record-count").textContent = (focusedDay ? focusedDay + " · " : "") + filtered.length + " 条";
+    setText($("#record-count"), join([focusedDay, msg("recordCount", filtered.length)].filter(Boolean), " · "));
     $("#record-export").disabled = !filtered.length;
     const items = filtered.slice(page * pageSize, (page + 1) * pageSize).map((item) => {
       const time = item.timestamp?.slice(11, 19) || "";
       return el("div", { className: "record-row" },
         el("strong", { title: item.task }, item.task),
-        el("span", {}, item.user_id || "未归属"),
+        el("span", {}, item.user_id || msg("unassigned")),
         el("span", { title: item.timestamp }, item.date + " " + time),
         el("span", { className: item.attempted > item.succeeded ? "failed-count" : "" },
-          item.attempted ? "成功 " + item.succeeded + "/" + item.attempted : "—"),
-        el("span", { className: "source-tag" }, item.source || "仅统计"));
+          item.attempted ? msg("succeeded", item.succeeded, item.attempted) : "—"),
+        el("span", { className: "source-tag" }, item.source || msg("statsOnly")));
     });
-    if (!items.length) items.push(el("p", { className: "hint" }, "暂无符合条件的签到记录。"));
+    if (!items.length) items.push(el("p", { className: "hint" }, msg("noRecordsMatch")));
     $("#record-list").replaceChildren(...items);
   }
 
@@ -166,7 +169,7 @@ export function createRecords({ api, refresh }) {
   $("#record-prev").onclick = () => movePage(-1);
   $("#record-next").onclick = () => movePage(1);
   $("#record-export").onclick = () => {
-    const lines = [["任务", "用户 ID", "日期", "签到时间", "成功次数", "尝试次数", "来源"],
+    const lines = [[msg("task"), msg("userId"), msg("date"), msg("checkInTime"), msg("successes"), msg("attemptCount"), msg("source")],
       ...filtered.map((r) => [r.task, r.user_id, r.date, r.timestamp, r.succeeded, r.attempted, r.source])];
     download("check-ins-" + today + ".csv", "\uFEFF" + lines.map((line) =>
       line.map(csvCell).join(",")).join("\r\n"), "text/csv");
@@ -175,10 +178,10 @@ export function createRecords({ api, refresh }) {
   async function maintain(button, operation) {
     button.disabled = true;
     try {
-      actionStatus.textContent = await operation();
+      setText(actionStatus, await operation());
       await refresh();
     } catch (error) {
-      actionStatus.textContent = error.message;
+      setText(actionStatus, errorMessage(error));
     } finally {
       button.disabled = false;
     }
@@ -187,26 +190,26 @@ export function createRecords({ api, refresh }) {
   $("#migrate-records").onclick = (event) => {
     const user = $("#legacy-user").value.trim();
     if (user && !/^\d+$/.test(user)) {
-      actionStatus.textContent = "请输入数字用户 ID";
+      setText(actionStatus, msg("numericUser"));
       return;
     }
-    if (!confirm("将旧签到记录迁入 SQLite，保留原文件和已有记录。确定继续？")) return;
+    if (!confirm(msg("confirmMigration"))) return;
     maintain(event.currentTarget, async () => {
       const data = await api("/api/v1/sign-records/migrate" + (user ? "?legacy_user_id=" + user : ""), { method: "POST" });
-      return "新增 " + data.records + " 条记录 · " + data.files + " 个文件" +
-        (data.skipped.length ? "。无法确定用户或文件为空、损坏，已跳过 " + data.skipped.join("、") : "");
+      return join([msg("migrationSummary", data.records, data.files),
+        data.skipped.length ? msg("skipped", join(data.skipped, msg("listSeparator"))) : ""]);
     });
   };
   $("#cleanup-records").onclick = (event) => {
     const before = $("#cleanup-date").value;
     if (!before) {
-      actionStatus.textContent = "请先选择截止日期";
+      setText(actionStatus, msg("cutoff"));
       return;
     }
-    if (!confirm("清理所有任务在 " + before + " 之前的签到历史与统计？每个任务和用户保留最后一条签到记录，此操作不可撤销。")) return;
+    if (!confirm(msg("confirmCleanup", before))) return;
     maintain(event.currentTarget, async () => {
       const data = await api("/api/v1/sign-records?before=" + before, { method: "DELETE" });
-      return "已清理 " + data.records + " 条记录和 " + data.stats + " 条日统计";
+      return msg("cleanupSummary", data.records, data.stats);
     });
   };
 
@@ -214,15 +217,15 @@ export function createRecords({ api, refresh }) {
     rows = mergedRecords(records, stats);
     today = stats.today;
     month ??= today.slice(0, 7);
-    updateOptions(task, "task", "全部任务");
-    updateOptions(user, "user_id", "全部用户");
+    updateOptions(task, "task", msg("allTasks"));
+    updateOptions(user, "user_id", msg("allUsers"));
     filter(false);
   };
 }
 
 export function createUsers({ api, refresh, toast }) {
   function showChats(user) {
-    const search = el("input", { type: "search", placeholder: "名称、用户名或 ID", autofocus: true });
+    const search = el("input", { type: "search", placeholder: msg("searchChatHint"), autofocus: true });
     const list = el("div", { className: "result-list" });
     function filter() {
       const query = search.value.trim().toLowerCase();
@@ -230,49 +233,49 @@ export function createUsers({ api, refresh, toast }) {
         [chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(" "), chat.username && "@" + chat.username, chat.id]
           .filter(Boolean).join(" · ")).filter((label) => label.toLowerCase().includes(query));
       list.replaceChildren(...matches.map((label) => el("div", { className: "result-row" }, label)));
-      if (!matches.length) list.textContent = "暂无匹配对话";
+      if (!matches.length) setText(list, msg("noCachedMatches"));
     }
     search.oninput = filter;
     filter();
-    dialog("用户 " + user.user_id + " 的缓存对话", field("搜索缓存", search), list);
+    dialog(msg("userChats", user.user_id), field(msg("searchCache"), search), list);
   }
   async function clear(user) {
-    if (!confirm("清理用户 " + user.user_id + " 的资料、最近对话和 Folder 缓存？保留登录会话、签到记录及任务配置。")) return;
+    if (!confirm(msg("confirmClearUser", user.user_id))) return;
     try {
       await api("/api/v1/users/" + encodeURIComponent(user.user_id) + "/cache", { method: "DELETE" });
       await refresh();
-      toast("已清理用户缓存");
+      toast(msg("cacheCleared"));
     } catch (error) {
-      toast(error.message, true);
+      toast(errorMessage(error), true);
     }
   }
   return (users) => {
-    $("#user-count").textContent = users.length + " 个";
+    setText($("#user-count"), msg("userCount", users.length));
     const cards = users.map((user) => {
       const data = user.data || {};
-      const name = [data.first_name, data.last_name].filter(Boolean).join(" ") || data.username || "用户 " + user.user_id;
+      const name = [data.first_name, data.last_name].filter(Boolean).join(" ") || data.username || msg("userNumber", user.user_id);
       return el("article", { className: "user-card" },
-        el("span", { className: "user-avatar", "aria-hidden": "true" }, name[0].toUpperCase()),
+        el("span", { className: "user-avatar", "aria-hidden": "true" }, localized(() => String(name)[0].toUpperCase())),
         el("strong", { title: name }, name), note("ID " + user.user_id),
         el("div", { className: "control-row" },
           el("button", { className: "text-button", type: "button", onClick: () => showChats(user) },
-            user.latest_chats.length + " 个缓存对话"),
-          el("button", { className: "text-button", type: "button", onClick: () => clear(user) }, "清理缓存")));
+            msg("cacheCount", user.latest_chats.length)),
+          el("button", { className: "text-button", type: "button", onClick: () => clear(user) }, msg("clearCache"))));
     });
-    if (!cards.length) cards.push(note("暂无用户缓存"));
+    if (!cards.length) cards.push(note(msg("emptyCache")));
     $("#user-grid").replaceChildren(...cards);
   };
 }
 
 export function createLogControls(view, name) {
-  const search = el("input", { type: "search", "aria-label": "搜索日志", placeholder: "搜索日志" });
-  const level = el("select", { "aria-label": "日志级别" }, option("", "全部级别"),
-    option("ERROR", "错误"), option("WARNING", "警告"), option("INFO", "信息"), option("DEBUG", "调试"));
+  const search = el("input", { type: "search", "aria-label": msg("searchLogs"), placeholder: msg("searchLogs") });
+  const level = el("select", { "aria-label": msg("logLevel") }, option("", msg("allLevels")),
+    option("ERROR", msg("error")), option("WARNING", msg("warning")), option("INFO", msg("info")), option("DEBUG", msg("debug")));
   const count = note("");
-  const save = el("button", { type: "button", className: "text-button" }, "下载日志");
+  const save = el("button", { type: "button", className: "text-button" }, msg("downloadLog"));
   view.before(el("div", { className: "log-filter" },
     el("div", { className: "field" }, search), el("div", { className: "field" }, level), count, save));
-  let lines = [], empty = "暂无日志", shown = [];
+  let lines = [], empty = msg("noLogs"), shown = [];
 
   function render(followEnd) {
     const follow = followEnd || view.scrollHeight - view.scrollTop - view.clientHeight < 32;
@@ -285,9 +288,9 @@ export function createLogControls(view, name) {
       return tag === level.value || (tag === "CRITICAL" && level.value === "ERROR");
     });
     save.disabled = shown.length === 0;
-    count.textContent = shown.length + " / " + lines.length + " 条";
-    const content = shown.length ? shown.join("\n") : lines.length ? "没有匹配的日志" : empty;
-    if (view.textContent !== content) view.textContent = content;
+    setText(count, msg("logCount", shown.length, lines.length));
+    const content = shown.length ? shown.join("\n") : lines.length ? msg("noMatchingLogs") : empty;
+    if (view.textContent !== String(content)) setText(view, content);
     if (follow) view.scrollTop = view.scrollHeight;
   }
   search.oninput = level.onchange = () => render(true);

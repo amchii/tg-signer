@@ -1,3 +1,4 @@
+import { msg, join, setText, setAttr, errorMessage } from "./i18n.js";
 import { $, element as el, field, check, dialog } from "./ui.js";
 
 const hint = (text) => el("small", { className: "hint" }, text);
@@ -25,12 +26,12 @@ export function createSettings({ api, toast, updateToken }) {
       event.preventDefault();
       form.inert = true;
       try {
-        result.textContent = "正在保存…";
+        setText(result, msg("saving"));
         const message = await operation();
-        result.textContent = message;
+        setText(result, message);
         toast(message);
       } catch (error) {
-        result.textContent = error.message;
+        setText(result, errorMessage(error));
       } finally {
         form.inert = false;
       }
@@ -44,21 +45,23 @@ export function createSettings({ api, toast, updateToken }) {
     const level = el("select", { id: "settings-level", disabled: data.log_level_locked },
       ["DEBUG", "INFO", "WARNING", "ERROR"].map((name) => el("option", { value: name }, name)));
     level.value = data.log_level;
-    const proxy = input("settings-proxy", { type: "password", placeholder: "例如 socks5://127.0.0.1:1080，留空不变", disabled: data.proxy_locked });
+    const proxy = input("settings-proxy", { type: "password", placeholder: msg("proxyHint"), disabled: data.proxy_locked });
     const clear = input("remove-proxy", { type: "checkbox", disabled: data.proxy_locked });
     clear.onchange = () => { proxy.disabled = clear.checked; };
     const proxyInfo = hint("");
     function showProxy(settings) {
-      proxyInfo.textContent = "当前连接 · " + (settings.proxy || "直连") +
-        (settings.proxy_pending ? "。重启后 · " + (settings.saved_proxy || "直连") : "") +
-        (settings.proxy_locked ? "。由启动参数或 TG_PROXY 指定。" : "。更改代理需重启服务。");
+      setText(proxyInfo, join([
+        msg("currentConnection", settings.proxy || msg("directConnection")),
+        settings.proxy_pending ? msg("afterRestart", settings.saved_proxy || msg("directConnection")) : "",
+        msg(settings.proxy_locked ? "proxyLocked" : "proxyRestart"),
+      ]));
     }
     showProxy(data);
     const form = el("form", { className: "rule-stack" },
-      el("div", { className: "field-row" }, field("默认账户", account), field("日志级别", level)),
-      field("Telegram 代理", proxy), proxyInfo, check("清除已保存的代理", clear),
-      hint("启动参数和环境变量优先，受其控制的选项在这里只读。"),
-      row(button("保存服务设置", null, true)));
+      el("div", { className: "field-row" }, field(msg("defaultAccount"), account), field(msg("logLevel"), level)),
+      field(msg("telegramProxy"), proxy), proxyInfo, check(msg("removeProxy"), clear),
+      hint(msg("startupOverrides")),
+      row(button(msg("saveServer"), null, true)));
     bindForm(form, async () => {
       const body = {};
       if (!account.disabled) body.default_account = account.value;
@@ -69,74 +72,74 @@ export function createSettings({ api, toast, updateToken }) {
       proxy.disabled = data.proxy_locked;
       proxy.value = "";
       showProxy(updated);
-      return updated.proxy_pending ? "设置已保存，代理将在服务重启后生效" : "服务设置已保存";
+      return updated.proxy_pending ? msg("proxySaved") : msg("settingsSaved");
     });
-    return panel("服务设置", form);
+    return panel(msg("serverSettings"), form);
   }
 
   function aiPanel(data) {
-    const model = input("ai-model", { placeholder: "留空使用默认模型" });
-    const endpoint = input("ai-endpoint", { type: "url", placeholder: "留空使用默认 OpenAI 地址" });
+    const model = input("ai-model", { placeholder: msg("modelHint") });
+    const endpoint = input("ai-endpoint", { type: "url", placeholder: msg("endpointHint") });
     const key = input("ai-key", { type: "password", autocomplete: "new-password" });
-    const remove = button("清除本地配置", async () => {
-      if (!confirm("清除本地 AI 配置？依赖 AI 的任务可能无法继续。")) return;
+    const remove = button(msg("removeAI"), async () => {
+      if (!confirm(msg("confirmClearAI"))) return;
       try {
         await api(path + "/ai", { method: "DELETE" });
         update({ configured: false });
         form.lastElementChild.textContent = "";
-        toast("本地 AI 配置已清除");
+        toast(msg("clearedAI"));
       } catch (error) {
-        toast(error.message, true);
+        toast(errorMessage(error), true);
       }
     });
     const source = hint("");
-    const save = button("保存 AI 设置", null, true);
+    const save = button(msg("saveAI"), null, true);
     function update(config) {
       key.value = "";
       key.required = !config.configured;
-      key.placeholder = config.configured ? "已配置，留空保留" : "请输入 API Key";
+      setAttr(key, "placeholder", config.configured ? msg("keySet") : msg("keyPlaceholder"));
       remove.hidden = !config.configured || config.environment;
       model.value = config.model || "";
       endpoint.value = config.base_url || "";
       key.disabled = model.disabled = endpoint.disabled = save.disabled = Boolean(config.environment);
-      source.textContent = config.environment ? "正在使用环境变量。请在服务端更改并重启。"
-        : config.configured ? "使用工作目录中的本地配置。更换 API 地址时请重新输入密钥。"
-          : "尚未配置。AI 签到和自动回复需要兼容 OpenAI 的服务。";
+      setText(source, config.environment ? msg("aiEnv")
+        : config.configured ? msg("aiLocal")
+          : msg("aiMissing"));
     }
     update(data.ai);
     const form = el("form", { className: "rule-stack", autocomplete: "off" },
-      source, field("模型名称", model), field("Base URL", endpoint), field("API Key", key), row(save, remove));
+      source, field(msg("model"), model), field("Base URL", endpoint), field("API Key", key), row(save, remove));
     bindForm(form, async () => {
       const updated = await api(path + "/ai", {
         method: "PUT", body: { model: model.value, base_url: endpoint.value, api_key: key.value || null },
       });
       update(updated);
-      return "AI 设置已保存，下次调用时生效";
+      return msg("aiSaved");
     });
-    return panel("大模型", form);
+    return panel(msg("ai"), form);
   }
 
   function tokenPanel(data) {
-    const rotate = button("生成新 Token", async () => {
-      if (!confirm("生成新的服务端 Token？旧 Token 会立即失效，其他客户端需要重新连接。")) return;
+    const rotate = button(msg("newToken"), async () => {
+      if (!confirm(msg("confirmToken"))) return;
       rotate.disabled = true;
       try {
         const { token } = await api(path + "/token", { method: "POST" });
         updateToken(token);
         const value = input("fresh-token", { readonly: true, value: token });
         value.onfocus = () => value.select();
-        dialog("服务端 Token 已更新", hint("当前标签页已自动切换。请将新 Token 保存到安全位置，关闭后页面不再显示。"),
-          field("新 Token", value));
+        dialog(msg("tokenUpdated"), hint(msg("tokenUpdatedHint")),
+          field(msg("tokenValue"), value));
       } catch (error) {
-        toast(error.message, true);
+        toast(errorMessage(error), true);
       } finally {
         rotate.disabled = false;
       }
     });
     rotate.hidden = !data.token_file;
-    return panel("控制台访问", el("div", { className: "rule-stack" },
-      hint(data.token_file ? "当前 Token 保存在服务端文件中。生成新 Token 将更新这个文件。" : "服务端 Token 由启动参数或环境变量指定。"),
-      row(button("断开并清除本机 Token", () => $("#change-token").click()), rotate)));
+    return panel(msg("access"), el("div", { className: "rule-stack" },
+      hint(data.token_file ? msg("tokenInFile") : msg("tokenLocked")),
+      row(button(msg("disconnect"), () => $("#change-token").click()), rotate)));
   }
 
   async function refresh() {
@@ -145,13 +148,13 @@ export function createSettings({ api, toast, updateToken }) {
     const [data, accounts] = await Promise.all([api(path), api("/api/v1/accounts")]);
     if (id !== request) return;
     const info = [
-      ["服务端时区", data.timezone], ["会话模式", data.in_memory ? "内存" : "本地文件"],
-      ["工作目录", data.workdir], ["会话目录", data.session_dir], ["日志目录", data.log_dir],
+      [msg("serverZone"), data.timezone], [msg("sessionMode"), data.in_memory ? msg("memory") : msg("fileMode")],
+      [msg("workdir"), data.workdir], [msg("sessionDir"), data.session_dir], [msg("logDir"), data.log_dir],
     ];
     root.replaceChildren(aiPanel(data), serverPanel(data, accounts),
-      panel("运行环境", el("dl", { className: "settings-info" },
+      panel(msg("runtimeInfo"), el("dl", { className: "settings-info" },
         info.flatMap(([name, value]) => [el("dt", {}, name), el("dd", {}, value)])),
-      hint("目录在启动时指定。更换工作目录会切换配置、任务和记录。")), tokenPanel(data));
+      hint(msg("directoryHint"))), tokenPanel(data));
   }
   return { refresh, leave() { request++; root.replaceChildren(); } };
 }

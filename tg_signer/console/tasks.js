@@ -1,8 +1,9 @@
+import { msg, join, setText, errorMessage, serverMessage } from "./i18n.js";
 import { $, $$, element as el, dialog, formatTime } from "./ui.js";
 
 export const active = new Set(["starting", "running", "stopping"]);
-const kinds = { signer: "签到", monitor: "监控", automation: "自动化" };
-const labels = { stop: "停止", pause: "暂停", resume: "恢复", restart: "重新启动", "retry-failed": "重试失败对话" };
+const kinds = { signer: msg("signer"), monitor: msg("monitor"), automation: msg("automation") };
+const labels = { stop: msg("stop"), pause: msg("pause"), resume: msg("resume"), restart: msg("restart"), "retry-failed": msg("retryFailed") };
 const allowed = {
   stop: (t) => ["running", "starting", "paused"].includes(t.status),
   pause: (t) => t.mode === "persistent" && ["starting", "running"].includes(t.status),
@@ -42,7 +43,7 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
     all.checked = tasks.length > 0 && tasks.length === visible.length;
     all.indeterminate = Boolean(tasks.length && !all.checked);
     $("#task-batch").hidden = !tasks.length;
-    $("#task-selected").textContent = "已选 " + tasks.length + " 项";
+    setText($("#task-selected"), msg("selectedCount", tasks.length));
     for (const button of $$("[data-control]")) {
       button.disabled = pending || !tasks.every(allowed[button.dataset.control]);
     }
@@ -50,18 +51,18 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
 
   async function perform(action, tasks) {
     if (pending || !tasks.length) return;
-    const title = tasks.length === 1 ? tasks[0].account + " / " + tasks[0].task_name : tasks.length + " 个任务";
+    const title = tasks.length === 1 ? tasks[0].account + " / " + tasks[0].task_name : msg("tasksCount", tasks.length);
     let note = "";
-    if (action === "retry-failed") note = "只重试上轮失败对话的全部动作，会实际发送消息。";
-    if (action === "pause") note = "将释放连接，服务重启后保持暂停。";
+    if (action === "retry-failed") note = msg("retryWarning");
+    if (action === "pause") note = msg("pauseWarning");
     if (["restart", "resume"].includes(action) && tasks.some((t) => t.kind === "automation")) {
-      note = "自动化启动触发器将再次执行。";
+      note = msg("restartWarning");
     }
     if (action === "restart") {
       const unique = new Set(tasks.map((t) => JSON.stringify([t.account, t.kind, t.task_name])));
-      if (unique.size !== tasks.length) return toast("同账户、同类型、同配置只选一次运行记录即可", true);
+      if (unique.size !== tasks.length) return toast(msg("duplicateTask"), true);
     }
-    if (!confirm("确定" + labels[action] + "「" + title + "」？" + note)) return;
+    if (!confirm(msg("confirmControl", labels[action], title, note))) return;
     pending = true;
     $("#page-tasks .table-panel").inert = true;
     const failed = [];
@@ -70,15 +71,15 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
         api("/api/v1/tasks/" + task.id + "/" + action, { method: "POST" })));
       results.forEach((result, i) => {
         const task = tasks[i];
-        if (result.status === "rejected") failed.push(task.account + " / " + task.task_name + " · " + result.reason.message);
+        if (result.status === "rejected") failed.push(join([task.account, " / ", task.task_name, " · ", errorMessage(result.reason)]));
         else selected.delete(task.id);
       });
       await loadTasks();
-      if (failed.length) dialog("部分操作未完成", ...failed.map((text) => el("div", { className: "result-row" }, text)));
+      if (failed.length) dialog(msg("failedActions"), ...failed.map((text) => el("div", { className: "result-row" }, text)));
       else if (action === "retry-failed") openTaskLog(results[0].value);
-      else toast(labels[action] + "操作已提交 · " + tasks.length + " 项");
+      else toast(msg("actionSubmitted", labels[action], tasks.length));
     } catch (error) {
-      toast(error.message, true);
+      toast(errorMessage(error), true);
     } finally {
       pending = false;
       $("#page-tasks .table-panel").inert = false;
@@ -89,9 +90,12 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
   function renderRow(task) {
     const name = el("td", {}, taskIdentity(task));
     if (task.result?.failed_chats?.length) {
-      name.append(el("span", { className: "failed-chats" }, "失败对话 " + task.result.failed_chats.join("、")));
+      name.append(el("span", { className: "failed-chats" }, msg("failedChats", join(task.result.failed_chats, msg("listSeparator")))));
     }
-    if (task.error) name.append(el("span", { className: "error-detail", title: task.error }, task.error));
+    if (task.error) {
+      const error = serverMessage(task.error);
+      name.append(el("span", { className: "error-detail", title: error }, error));
+    }
     const actions = el("div", { className: "control-row" });
     const button = (text, callback, danger = false) => el("button", {
       type: "button", className: "table-action" + (danger ? "" : " restart-task"),
@@ -101,9 +105,9 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
       if (allowed[action](task)) actions.append(button(labels[action], () => perform(action, [task]), action === "stop"));
     }
     if (task.mode === "persistent" && !active.has(task.status) && task.status !== "paused") {
-      actions.append(button("重新启动", () => openTaskDialog(false, task.task_name, task)));
+      actions.append(button(msg("restart"), () => openTaskDialog(false, task.task_name, task)));
     }
-    const check = el("input", { type: "checkbox", "aria-label": "选择 " + task.account + " / " + task.task_name });
+    const check = el("input", { type: "checkbox", "aria-label": msg("selectTask", task.account, task.task_name) });
     check.checked = selected.has(task.id);
     check.onchange = () => {
       if (check.checked) selected.add(task.id);
@@ -112,11 +116,11 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
     };
     const paused = task.status === "paused";
     const timing = el("td", { className: "task-times" }, formatTime(task.started_at));
-    if (task.next_run_at) timing.append(el("span", {}, "下次 " + formatTime(task.next_run_at)));
-    if (paused) timing.append(el("span", {}, "等待恢复"));
+    if (task.next_run_at) timing.append(el("span", {}, msg("nextTask", formatTime(task.next_run_at))));
+    if (paused) timing.append(el("span", {}, msg("waitingResume")));
     return el("tr", { onClick: () => openTaskLog(task) },
       el("td", { onClick: (event) => event.stopPropagation() }, check), name,
-      el("td", {}, kinds[task.kind] + " · " + (task.mode === "one_shot" ? "一次性" : "持久")),
+      el("td", {}, kinds[task.kind], " · ", task.mode === "one_shot" ? msg("oneShot") : msg("persistent")),
       el("td", {}, task.account), el("td", {}, statusBadge(task)), timing, el("td", {}, actions));
   }
 
@@ -124,7 +128,7 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
     const names = [...new Set(state.tasks.map((task) => task.account))].sort();
     if (account.dataset.names !== JSON.stringify(names)) {
       const prev = account.value;
-      account.replaceChildren(el("option", { value: "" }, "全部账户"), ...names.map((name) => el("option", { value: name }, name)));
+      account.replaceChildren(el("option", { value: "" }, msg("allAccounts")), ...names.map((name) => el("option", { value: name }, name)));
       if (names.includes(prev)) account.value = prev;
       account.dataset.names = JSON.stringify(names);
     }
@@ -155,13 +159,13 @@ export function createTaskTable({ api, toast, state, loadTasks, taskIdentity, st
     button.onclick = () => perform(button.dataset.control, chosen());
   }
   $("#clear-task-history").onclick = async () => {
-    if (!confirm("永久清空所有已结束任务的运行历史和单次日志？正在运行或暂停的任务及签到记录将保留。")) return;
+    if (!confirm(msg("confirmClearHistory"))) return;
     try {
       const data = await api("/api/v1/task-history", { method: "DELETE" });
       await loadTasks();
-      toast("已清除 " + data.removed + " 条运行历史");
+      toast(msg("historyCleared", data.removed));
     } catch (error) {
-      toast(error.message, true);
+      toast(errorMessage(error), true);
     }
   };
   return render;

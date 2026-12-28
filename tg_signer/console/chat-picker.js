@@ -1,3 +1,5 @@
+import { msg, join, setText, errorMessage, displayDate } from "./i18n.js";
+
 function chatTitle(chat) {
   return chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(" ");
 }
@@ -7,8 +9,8 @@ function chatLabel(chat) {
 }
 
 const CHAT_TYPES = {
-  PRIVATE: "私聊", BOT: "机器人", GROUP: "群组", SUPERGROUP: "超级群组",
-  FORUM: "论坛群", CHANNEL: "频道", DIRECT: "私信",
+  PRIVATE: msg("privateChat"), BOT: msg("bot"), GROUP: msg("group"), SUPERGROUP: msg("supergroup"),
+  FORUM: msg("forum"), CHANNEL: msg("channel"), DIRECT: msg("direct"),
 };
 
 function cachedChats(api, account) {
@@ -31,15 +33,15 @@ export function createRecentChatsDialog({ $, api, element }) {
       const type = chat.is_forum ? "FORUM" : String(chat.type).split(".").pop().toUpperCase();
       return element("li", {},
         element("div", {},
-          element("strong", {}, chatTitle(chat) || "未命名对话"),
+          element("strong", {}, chatTitle(chat) || msg("untitledChat")),
           element("small", {}, [chat.username && "@" + chat.username, "ID " + chat.id].filter(Boolean).join(" · "))),
-        element("span", {}, CHAT_TYPES[type] || "对话"));
+        element("span", {}, CHAT_TYPES[type] || msg("chat")));
     }));
-    const summary = matches.length ? `共 ${matches.length} 个对话`
-      : chats.length ? "没有匹配的对话" : "暂无最近对话";
-    status.textContent = updated_at
-      ? `${summary} · 上次更新 ${new Date(updated_at).toLocaleString("zh-CN", { hour12: false })}`
-      : summary;
+    const summary = matches.length ? msg("chatsFound", matches.length)
+      : chats.length ? msg("noMatches") : msg("noRecent");
+    setText(status, updated_at
+      ? join([summary, msg("lastUpdated", displayDate(updated_at))], " · ")
+      : summary);
   }
 
   search.oninput = filter;
@@ -65,7 +67,7 @@ export function createRecentChatsDialog({ $, api, element }) {
     async function load(force) {
       const view = current;
       refresh.disabled = search.readOnly = true;
-      status.textContent = force ? "正在从 Telegram 获取最近对话…" : "正在加载最近对话…";
+      setText(status, force ? msg("fetchRecent") : msg("loadingRecent"));
       try {
         pending ??= read(force).finally(() => { pending = null; });
         const snapshot = await pending;
@@ -75,7 +77,7 @@ export function createRecentChatsDialog({ $, api, element }) {
       } catch (error) {
         if (current !== view) return;
         if (error.status === 401) dialog.close();
-        status.textContent = "获取失败，" + error.message;
+        setText(status, msg("fetchFailed", errorMessage(error)));
       } finally {
         if (current === view) {
           refresh.disabled = false;
@@ -86,7 +88,7 @@ export function createRecentChatsDialog({ $, api, element }) {
 
     return () => {
       current = { chats: [] };
-      $("#recent-chats-title").textContent = account + " · 最近对话";
+      setText($("#recent-chats-title"), join([account, msg("recentChats")], " · "));
       refresh.onclick = () => load(true);
       dialog.showModal();
       load(false);
@@ -111,7 +113,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   function resetSelection() {
     selected = null;
     submit.disabled = true;
-    topics.replaceChildren(element("option", { value: "" }, "不指定话题"));
+    topics.replaceChildren(element("option", { value: "" }, msg("noTopic")));
     $("#topic-field").hidden = true;
   }
 
@@ -124,9 +126,9 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     }).filter(Boolean);
     list.replaceChildren(...items);
     list.selectedIndex = -1;
-    status.textContent = items.length ? `共 ${items.length} 个对话，选中一项后确认。`
-      : chats.length ? "没找到？试试用户名、刷新对话或切换文件夹。"
-        : "没有找到对话。可先在 Telegram 打开目标对话，再点「刷新对话」。";
+    setText(status, items.length ? msg("selectOne", items.length)
+      : chats.length ? msg("trySearch")
+        : msg("emptyChatHint"));
   }
 
   async function load({ loadFolders = false, refreshFolders = false } = {}) {
@@ -140,18 +142,18 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     refresh.disabled = folders.disabled = source.disabled = search.disabled = true;
     if (loadFolders) source.replaceChildren();
     if (!name) {
-      status.textContent = account.options.length > 1 ? "请选择账户" : "请先前往「账户」登录 Telegram。";
+      setText(status, account.options.length > 1 ? msg("chooseAccount") : msg("signInFirst"));
       return;
     }
-    status.textContent = "正在加载…";
+    setText(status, msg("loading"));
     try {
       if (loadFolders || refreshFolders) {
         const snapshot = refreshFolders
           ? await api("/api/v1/folders/refresh", { method: "POST", body: { account: name } })
           : await api("/api/v1/folders?" + new URLSearchParams({ account: name }));
         if (id !== request) return;
-        source.replaceChildren(element("option", { value: "cache" }, "最近对话（本地缓存）"),
-          element("option", { value: "" }, "最近 50 个对话"), ...folderOptions(snapshot.folders));
+        source.replaceChildren(element("option", { value: "cache" }, msg("cachedRecent")),
+          element("option", { value: "" }, msg("recent50")), ...folderOptions(snapshot.folders));
         if (refreshFolders && [...source.options].some((o) => o.value === origin && !o.disabled)) {
           source.value = origin;
         }
@@ -163,7 +165,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
         if (loadFolders && !cached.updated_at) source.value = "";
       }
       if (source.value !== "cache") {
-        status.textContent = "正在从 Telegram 读取对话…";
+        setText(status, msg("loadingChats"));
         const result = await api("/api/v1/chats/refresh", {
           method: "POST", body: { account: name, folder: source.value || null },
         });
@@ -172,7 +174,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
       }
       filter();
     } catch (error) {
-      if (id === request) status.textContent = error.message;
+      if (id === request) setText(status, errorMessage(error));
     } finally {
       if (id === request) refresh.disabled = folders.disabled = source.disabled = search.disabled = false;
     }
@@ -195,7 +197,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     status.textContent = "";
     if (!withTopics || (!chat.is_forum && !String(chat.type).toLowerCase().includes("forum"))) return;
     $("#topic-field").hidden = false;
-    status.textContent = "正在获取话题…";
+    setText(status, msg("loadTopics"));
     try {
       const query = new URLSearchParams({ account: account.value, chat_id: chat.id, limit: 200 });
       const data = await api("/api/v1/actions/topics?" + query);
@@ -203,9 +205,9 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
       for (const topic of data.topics) {
         topics.append(element("option", { value: topic.id }, `${topic.name} · ${topic.id}`));
       }
-      status.textContent = data.topics.length ? "" : "未获取到可用话题。";
+      setText(status, data.topics.length ? "" : msg("noTopics"));
     } catch (error) {
-      if (selected === chat) status.textContent = error.message;
+      if (selected === chat) setText(status, errorMessage(error));
     }
   };
   submit.onclick = () => {
@@ -222,8 +224,8 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
 
   return async (accounts, previous, callback, options = {}) => {
     withTopics = options.topics ?? true;
-    $("#chat-title").textContent = options.title || "选择签到对话";
-    submit.textContent = options.title ? "选用对话" : "添加对话";
+    setText($("#chat-title"), options.title || msg("selectCheckInChat"));
+    setText(submit, options.title ? msg("useChat") : msg("addChat"));
     populateAccounts(account, accounts);
     if (accounts.accounts.length === 1) account.value = accounts.accounts[0];
     if (accounts.accounts.includes(previous)) account.value = previous;
