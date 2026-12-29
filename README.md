@@ -269,7 +269,10 @@ tg-signer automation init my_auto
 tg-signer automation run my_auto
 ```
 
-更多详细使用说明与示例见：`docs/automation_usage.md`
+需要收到 WxPusher 个人提醒时，为运行任务的进程设置环境变量 `WXPUSHER_SPT`，
+在规则的 `handlers` 末尾加上 `{"handler": "wxpusher"}`。提醒仅含固定文案，不会转发聊天内容。
+
+更多详细使用说明与示例见[自动化规则使用说明](docs/automation_usage.md)。
 
 ### 配置代理（如有需要）
 

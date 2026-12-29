@@ -227,6 +227,26 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 }
 ```
 
+### 6.4 用 WxPusher 接收个人提醒
+
+例如，想在自动化任务启动时收到一条提醒，可以将下面的规则加入 `rules`。
+服务重启并恢复任务时也会触发一次。
+
+```json
+{
+  "id": "startup_alert",
+  "triggers": [{"type": "startup"}],
+  "handlers": [{"handler": "wxpusher"}]
+}
+```
+
+在 WxPusher 获取个人推送令牌（SPT），通过环境变量 `WXPUSHER_SPT` 提供给运行任务的
+CLI 或 API Server 进程。不要把令牌写入规则文件。此 handler 不需要参数，仅发送固定的
+“tg-signer 自动化规则已触发 / Automation rule triggered”，不转发聊天内容、账号或规则变量。
+
+建议放在其他动作之后。令牌缺失、格式错误或接口未确认受理时，会记录警告并停止本次规则的
+后续动作。受理成功不代表设备已收到通知。
+
 ## 7. Python 插件扩展 handler
 在 `<workdir>/handlers/custom.py`：
 
