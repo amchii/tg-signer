@@ -14,6 +14,7 @@ from pyrogram.types import Message
 from tg_signer.config import HttpCallback, UDPForward
 from tg_signer.core import UserMonitor
 from tg_signer.notification.server_chan import sc_send
+from tg_signer.notification.wxpusher import send_rule_alert
 
 from .models import AutomationContext, Event
 
@@ -470,6 +471,19 @@ async def server_chan(
     return "continue"
 
 
+async def wxpusher(
+    event: Event, ctx: AutomationContext, params: Dict[str, Any]
+) -> HandlerResult:
+    spt = os.environ.get("WXPUSHER_SPT", "").strip()
+    if not re.fullmatch(r"SPT_[A-Za-z0-9_-]+", spt):
+        ctx.log("wxpusher: 请配置有效的 WXPUSHER_SPT", level="WARNING")
+        return "stop"
+    if not await send_rule_alert(spt):
+        ctx.log("wxpusher: 未确认提醒已受理", level="WARNING")
+        return "stop"
+    return "continue"
+
+
 async def schedule_next(
     event: Event, ctx: AutomationContext, params: Dict[str, Any]
 ) -> HandlerResult:
@@ -589,6 +603,7 @@ def register_builtin_handlers() -> None:
     register("forward", forward)
     register("external_forward", external_forward)
     register("server_chan", server_chan)
+    register("wxpusher", wxpusher)
     register("schedule_next", schedule_next)
     register("store_state", store_state)
     register("load_state", load_state)

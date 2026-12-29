@@ -306,6 +306,13 @@ automation tasks can be started from the console by entering their configuration
 name. The console is shipped as static assets and requires no Node.js runtime or
 separate frontend service.
 
+### Optional WxPusher alerts
+
+Set `WXPUSHER_SPT` in the environment of the process running your automation
+and append `{"handler": "wxpusher"}` to a rule's `handlers`. It sends a fixed
+personal alert without forwarding chat content. Put it last because an invalid
+token or unconfirmed acceptance stops the handler chain for that run.
+
 ### Configure a Proxy (Optional)
 
 `tg-signer` does not read the system proxy. Use the `TG_PROXY` environment
