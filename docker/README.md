@@ -2,7 +2,8 @@
 
 GitHub Container Registry 每个新版本发布一个镜像 `ghcr.io/amchii/tg-signer:<tag>`，
 包含 CLI、API Server、Web 控制台、YAML 支持和 `tgcrypto`，支持 `linux/amd64` 和 `linux/arm64`。
-只有推送 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版 Git 标签时才会更新 `latest`。
+推送版本标签后，GitHub Actions 会核对标签与包版本，检查发行包并运行测试。全部通过后才会发布 PyPI 包和 Docker 镜像。
+标签支持可选的 `v` 前缀和 `a1`、`b1`、`rc1` 等预发布后缀。只有 `X.Y.Z` 或 `vX.Y.Z` 格式的稳定版标签会更新 `latest`。
 
 以下示例请将 `<tag>` 换成实际版本号。已发布的 `0.10.0b1` 仍使用双镜像，
 该版本的 API Server 请用 `0.10.0b1-api`，升级到后续版本时去掉 `-api` 后缀。

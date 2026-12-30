@@ -1,31 +1,69 @@
-name: Publish Python Package
+name: Release
 
 on:
   push:
     tags:
-      - '*'
+      - 'v?[0-9]+.[0-9]+.[0-9]+'
+      - 'v?[0-9]+.[0-9]+.[0-9]+[ab][0-9]+'
+      - 'v?[0-9]+.[0-9]+.[0-9]+rc[0-9]+'
+
+permissions:
+  contents: read
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
+      - name: Check the release tag
+        run: |
+          python - <<'PY'
+          import os
+          from tg_signer import __version__
 
-      - name: Install build dependencies
-        run: python -m pip install --upgrade pip setuptools wheel build twine
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag.removeprefix("v") != __version__:
+              raise SystemExit(f"Tag {tag} does not match package version {__version__}")
+          PY
+      - name: Build and check distributions
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
 
-      - name: Build the package
-        run: python -m build
+  tests:
+    needs: build
+    uses: ./.github/workflows/test.yml
 
+  pypi:
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v8
+        with:
+          name: distributions
+          path: dist/
+      - run: python -m pip install twine
       - name: Publish to PyPI
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
         run: python -m twine upload dist/*
+
+  docker:
+    needs: tests
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml
