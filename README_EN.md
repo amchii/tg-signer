@@ -7,7 +7,7 @@ Manage tasks in the [web console](#api-server) or from the [command line](#comma
 
 ## Installation
 
-Use Python 3.10 or later. Choose one of the following commands.
+Use Python 3.10 or later. CI tests Python 3.10 through 3.15. Choose one of the following commands.
 
 | Install | Command |
 | --- | --- |

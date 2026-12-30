@@ -2,7 +2,6 @@
 
 import json
 import os
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -72,10 +71,9 @@ def console(tmp_path, monkeypatch, telegram_server, request, console_locale):
             )
 
         with playwright.sync_playwright() as driver:
-            executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
-            if not executable and not Path(driver.chromium.executable_path).is_file():
-                pytest.skip("浏览器测试需要 Chromium")
-            browser = driver.chromium.launch(executable_path=executable)
+            browser = driver.chromium.launch(
+                executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+            )
             try:
                 page = browser.new_page(
                     viewport={"width": 1360, "height": 900}, locale=console_locale

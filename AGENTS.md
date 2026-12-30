@@ -12,7 +12,7 @@
 
 `tg-signer` 是 Telegram 自动化工具，提供定时签到、消息监控、转发、自动回复、规则引擎和可选的 API Server 与 Web 控制台。
 
-- Python 最低版本为 3.10；持续集成覆盖 3.10、3.11、3.12，新增代码需保持兼容。
+- Python 最低版本为 3.10，持续集成覆盖 3.10 至 3.15，新增代码需保持兼容。
 - 命令行使用 Click，配置使用 Pydantic，Telegram 客户端依赖 Kurigram，但导入名仍为 `pyrogram`。
 - API Server 使用 FastAPI 和 Uvicorn，每个工作目录只允许一个单 worker 服务进程。常规 CLI 命令应能在未安装 API 依赖时独立运行。
 - `tg-signer serve` 启动服务，内置控制台和 `tg-signer server` 子命令通过 HTTP 管理任务。服务重启时从工作目录的 `active_tasks.json` 自动恢复运行中的持久任务，一次性任务不恢复。
@@ -51,6 +51,9 @@
 uv sync --group dev
 # 需要开发 API Server 或 YAML 配置功能时，按需安装可选依赖
 uv sync --group dev --extra api --extra yaml
+# 运行控制台浏览器测试时
+uv sync --group dev --group browser --extra api --extra yaml
+.venv/bin/python -m playwright install --only-shell chromium
 ```
 
 常用检查命令：
@@ -60,8 +63,10 @@ uv sync --group dev --extra api --extra yaml
 .venv/bin/python -m ruff check
 # 格式检查；修改格式时仅对涉及的文件运行 ruff format
 .venv/bin/python -m ruff format --check tg_signer/ tests/
-# 完整测试，与持续集成的测试目录和警告过滤保持一致
+# 完整测试，包含已安装的可选浏览器测试
 .venv/bin/python -m pytest -W=ignore::DeprecationWarning:pyrogram.sync -vv tests/
+# tox 在六个 Python 版本上跑常规测试。CI 另外在 Python 3.14 上跑一次浏览器测试
+.venv/bin/python -m tox
 # 针对性测试示例
 .venv/bin/python -m pytest tests/test_automation_engine.py
 ```

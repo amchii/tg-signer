@@ -3,6 +3,7 @@ import os
 import signal
 import socket
 import subprocess
+import sysconfig
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -22,9 +23,7 @@ def _free_port() -> int:
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable smoke test")
 def test_uvicorn_process_starts_authenticates_and_stops(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    executable = root / ".venv" / "bin" / "tg-signer"
-    if not executable.exists():
-        pytest.skip("repository virtual environment is unavailable")
+    executable = Path(sysconfig.get_path("scripts")) / "tg-signer"
 
     port = _free_port()
     workdir = tmp_path / "state"
