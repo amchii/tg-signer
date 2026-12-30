@@ -1,27 +1,17 @@
 import json
 
-from click.testing import CliRunner
-
-import tg_signer.cli.signer as signer_cli
+from tg_signer.sign_record_store import SignRecordStore
 
 
-def test_migrate_sign_records_command(tmp_path):
+def test_migrate_sign_records_command(tmp_path, invoke_cli):
     workdir = tmp_path / ".signer"
     record_file = workdir / "signs" / "linuxdo" / "sign_record.json"
     record_file.parent.mkdir(parents=True, exist_ok=True)
     with open(record_file, "w", encoding="utf-8") as fp:
         json.dump({"2026-03-17": "2026-03-17T06:00:00+08:00"}, fp)
 
-    runner = CliRunner()
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        [
-            "--workdir",
-            str(workdir),
-            "migrate-sign-records",
-            "--legacy-user-id",
-            "123456",
-        ],
+    result = invoke_cli(
+        "--workdir", str(workdir), "migrate-sign-records", "--legacy-user-id", "123456"
     )
 
     assert result.exit_code == 0
@@ -30,9 +20,9 @@ def test_migrate_sign_records_command(tmp_path):
     assert (workdir / "data.sqlite3").is_file()
 
 
-def test_list_sign_records_command(tmp_path):
+def test_list_sign_records_command(tmp_path, invoke_cli):
     workdir = tmp_path / ".signer"
-    store = signer_cli.SignRecordStore(workdir)
+    store = SignRecordStore(workdir)
     store.upsert_record(
         "linuxdo",
         "123456",
@@ -46,17 +36,8 @@ def test_list_sign_records_command(tmp_path):
         "2026-03-18T06:00:00+08:00",
     )
 
-    runner = CliRunner()
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        [
-            "--workdir",
-            str(workdir),
-            "list-sign-records",
-            "linuxdo",
-            "--limit",
-            "1",
-        ],
+    result = invoke_cli(
+        "--workdir", str(workdir), "list-sign-records", "linuxdo", "--limit", "1"
     )
 
     assert result.exit_code == 0

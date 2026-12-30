@@ -156,6 +156,12 @@ class TelegramServer:
             .rstrip("=")
         )
 
+    def calls(self, *methods):
+        return [query for query in self.queries if isinstance(query, methods)]
+
+    def echo_message(self, query):
+        return self.updates(self.message(text=query.message))
+
     async def invoke(self, query):
         query.write()
         self.queries.append(query)

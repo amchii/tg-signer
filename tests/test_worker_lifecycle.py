@@ -1,11 +1,12 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tg_signer.automation import UserAutomation
 from tg_signer.config import AutomationConfig, MonitorConfig, SignConfigV3
-from tg_signer.core import UserMonitor, UserSigner
+from tg_signer.core import UserMonitor
 
 
 class DummyApp:
@@ -161,124 +162,61 @@ async def test_cancelled_cleanup_disables_handler_before_background_removal(
     assert client._handler_cleanup_tasks == set()
 
 
-@pytest.mark.asyncio
-async def test_signer_stop_event_removes_all_handlers(tmp_path):
-    worker = UserSigner(
-        task_name="daily",
-        account="acct",
-        session_dir=tmp_path / "sessions",
-        workdir=tmp_path / "state",
-    )
+@pytest.fixture
+def scheduled_signer(signer_factory):
+    worker = signer_factory(task_name="daily")
     worker.app = DummyApp()
     worker.user = SimpleNamespace(id=1)
-    worker.load_config = lambda _cls: SignConfigV3(
-        chats=[],
-        sign_at="0 0 * * *",
-    )
+    worker.load_config = lambda _cls: SignConfigV3(chats=[], sign_at="0 0 * * *")
     worker.load_sign_record = lambda: {}
-    stop_event = asyncio.Event()
+    return worker
 
-    await worker.run(
-        only_once=True,
-        force_rerun=True,
-        stop_event=stop_event,
-    )
+
+SIGNER_CYCLE = ["enter", "add", "add", "remove", "remove", "exit"]
+
+
+@pytest.mark.asyncio
+async def test_signer_stop_event_removes_all_handlers(scheduled_signer):
+    worker = scheduled_signer
+    await worker.run(only_once=True, force_rerun=True, stop_event=asyncio.Event())
 
     assert len(worker.app.added) == 2
     assert worker.app.removed == worker.app.added
-    assert [event for event, _handler, _group in worker.app.events] == [
-        "enter",
-        "add",
-        "add",
-        "remove",
-        "remove",
-        "exit",
-    ]
+    assert [event for event, _, _ in worker.app.events] == SIGNER_CYCLE
     groups = {
-        group
-        for event, _handler, group in worker.app.events
-        if event in {"add", "remove"}
+        group for event, _, group in worker.app.events if event in {"add", "remove"}
     }
     assert len(groups) == 1
     assert groups != {0}
 
 
 @pytest.mark.asyncio
-async def test_signer_registers_handlers_once_per_active_cron_cycle(tmp_path):
-    worker = UserSigner(
-        task_name="daily",
-        account="acct",
-        session_dir=tmp_path / "sessions",
-        workdir=tmp_path / "state",
-    )
-    worker.app = DummyApp()
-    worker.user = SimpleNamespace(id=1)
-    worker.load_config = lambda _cls: SignConfigV3(
-        chats=[],
-        sign_at="0 0 * * *",
-    )
-    worker.load_sign_record = lambda: {}
-    sleep_count = 0
-
-    async def finish_after_second_cycle(_stop_event, _seconds):
-        nonlocal sleep_count
-        sleep_count += 1
-        return sleep_count == 2
-
-    worker.sleep_or_stop = finish_after_second_cycle
-
+async def test_signer_registers_handlers_once_per_active_cron_cycle(scheduled_signer):
+    worker = scheduled_signer
+    worker.sleep_or_stop = AsyncMock(side_effect=[False, True])
     await worker.run(force_rerun=True, stop_event=asyncio.Event())
 
-    assert sleep_count == 2
-    assert [event for event, _handler, _group in worker.app.events] == [
-        "enter",
-        "add",
-        "add",
-        "remove",
-        "remove",
-        "exit",
-        "enter",
-        "add",
-        "add",
-        "remove",
-        "remove",
-        "exit",
-    ]
+    assert worker.sleep_or_stop.await_count == 2
+    assert [event for event, _, _ in worker.app.events] == SIGNER_CYCLE * 2
     assert worker.app.removed == worker.app.added
     assert worker.app.active_handlers == []
 
 
 @pytest.mark.asyncio
-async def test_monitor_stop_event_removes_handler(tmp_path):
-    worker = UserMonitor(
-        task_name="watch",
-        account="acct",
-        session_dir=tmp_path / "sessions",
-        workdir=tmp_path / "state",
-    )
+@pytest.mark.parametrize(
+    "cls, config, handler_count",
+    [
+        (UserMonitor, MonitorConfig(match_cfgs=[]), 1),
+        (UserAutomation, AutomationConfig(rules=[]), 2),
+    ],
+    ids=["monitor", "automation"],
+)
+async def test_stop_event_removes_registered_handlers(
+    signer_factory, cls, config, handler_count
+):
+    worker = signer_factory(cls=cls)
     worker.app = DummyApp()
     worker.user = SimpleNamespace(id=1)
-    worker.load_config = lambda _cls: MonitorConfig(match_cfgs=[])
-    stop_event = asyncio.Event()
-    stop_event.set()
-
-    await worker.run(stop_event=stop_event)
-
-    assert len(worker.app.added) == 1
-    assert worker.app.removed == worker.app.added
-
-
-@pytest.mark.asyncio
-async def test_automation_stop_event_cancels_children_and_handlers(tmp_path):
-    worker = UserAutomation(
-        task_name="rules",
-        account="acct",
-        session_dir=tmp_path / "sessions",
-        workdir=tmp_path / "state",
-    )
-    worker.app = DummyApp()
-    worker.user = SimpleNamespace(id=1)
-    config = AutomationConfig(rules=[])
     worker.config = config
     worker.load_config = lambda _cls: config
     stop_event = asyncio.Event()
@@ -286,5 +224,6 @@ async def test_automation_stop_event_cancels_children_and_handlers(tmp_path):
 
     await worker.run(stop_event=stop_event)
 
-    assert len(worker.app.added) == 2
+    assert len(worker.app.added) == handler_count
     assert worker.app.removed == worker.app.added
+    assert worker.app.active_handlers == []

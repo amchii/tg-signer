@@ -7,7 +7,6 @@ from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from click.testing import CliRunner
 from pyrogram import Client as BaseClient
 from pyrogram import filters, raw
 from pyrogram.client import Auth
@@ -17,7 +16,6 @@ from pyrogram.types import Chat, ChatMember, ForumTopic, Message, User
 from tg_signer.ai_tools import AITools
 from tg_signer.automation.engine import UserAutomation
 from tg_signer.automation.handlers import register_builtin_handlers
-from tg_signer.cli import tg_signer
 from tg_signer.config import (
     AutomationConfig,
     ChooseOptionByImageAction,
@@ -42,8 +40,8 @@ def worker(signer_factory, telegram_server):
 
 def test_app_run_reuses_loop_for_concurrent_api_calls(worker, telegram_server):
     loops = []
-    telegram_server.responses[raw.functions.messages.SendMessage] = lambda query: (
-        telegram_server.updates(telegram_server.message(text=query.message))
+    telegram_server.responses[raw.functions.messages.SendMessage] = (
+        telegram_server.echo_message
     )
 
     async def send_batch():
@@ -80,7 +78,7 @@ def test_app_run_reuses_loop_for_concurrent_api_calls(worker, telegram_server):
         ["logout"],
     ],
 )
-def test_cli_commands_use_real_client(worker, telegram_server, args):
+def test_cli_commands_use_real_client(worker, telegram_server, invoke_cli, args):
     worker.write_config(
         SignConfigV3(
             chats=[
@@ -94,8 +92,8 @@ def test_cli_commands_use_real_client(worker, telegram_server, args):
             sign_interval=0,
         )
     )
-    telegram_server.responses[raw.functions.messages.SendMessage] = lambda query: (
-        telegram_server.updates(telegram_server.message(text=query.message))
+    telegram_server.responses[raw.functions.messages.SendMessage] = (
+        telegram_server.echo_message
     )
     telegram_server.responses[raw.functions.messages.SendMedia] = (
         telegram_server.updates(
@@ -105,22 +103,16 @@ def test_cli_commands_use_real_client(worker, telegram_server, args):
         )
     )
     telegram_server.responses[raw.functions.auth.LogOut] = raw.types.auth.LoggedOut()
-    result = CliRunner().invoke(
-        tg_signer,
-        [
-            "--workdir",
-            str(worker.workdir),
-            "--session_dir",
-            str(worker._session_dir),
-            "--account",
-            "acct",
-            "--session-string",
-            telegram_server.session_string,
-            "--log-dir",
-            str(worker.workdir / "logs"),
-            *args,
-        ],
-        env={"TG_PROXY": None},
+    result = invoke_cli(
+        "--workdir",
+        str(worker.workdir),
+        "--session_dir",
+        str(worker._session_dir),
+        "--account",
+        "acct",
+        "--session-string",
+        telegram_server.session_string,
+        *args,
     )
 
     assert result.exit_code == 0, result.exception
@@ -173,7 +165,7 @@ async def test_refresh_chats_only_syncs_updates_for_active_handlers(
     monkeypatch.setattr(telegram_server, "invoke", push_during_refresh)
     chats = await worker.refresh_chats(1, None)
     assert chats[0]["id"] == -1000000000005
-    assert not any(isinstance(q, difference) for q in telegram_server.queries)
+    assert not telegram_server.calls(difference)
 
     received = asyncio.Event()
 
@@ -184,7 +176,7 @@ async def test_refresh_chats_only_syncs_updates_for_active_handlers(
         async with worker.registered_handlers(MessageHandler(observe)):
             await worker.refresh_chats(1, None)
             await asyncio.wait_for(received.wait(), timeout=3)
-    assert sum(isinstance(q, difference) for q in telegram_server.queries) == 1
+    assert len(telegram_server.calls(difference)) == 1
 
 
 @pytest.mark.asyncio
@@ -252,23 +244,12 @@ async def test_send_reply_delete_dice_and_callback(worker, telegram_server):
         assert dice.dice.value == 4
         await worker.request_callback_answer(worker.app, -1000000000005, 10, "checkin")
 
-    sent = next(
-        q
-        for q in telegram_server.queries
-        if isinstance(q, raw.functions.messages.SendMessage)
-    )
+    (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
     assert sent.reply_to.top_msg_id == 7
     assert sent.reply_to.reply_to_msg_id == 10
-    callback = next(
-        q
-        for q in telegram_server.queries
-        if isinstance(q, raw.functions.messages.GetBotCallbackAnswer)
-    )
+    (callback,) = telegram_server.calls(raw.functions.messages.GetBotCallbackAnswer)
     assert callback.data == b"checkin"
-    assert any(
-        isinstance(q, raw.functions.channels.DeleteMessages)
-        for q in telegram_server.queries
-    )
+    assert telegram_server.calls(raw.functions.channels.DeleteMessages)
 
 
 @pytest.mark.asyncio
@@ -303,10 +284,7 @@ async def test_folder_and_topic_queries(worker, telegram_server, capsys):
     assert isinstance(topics[0], ForumTopic)
     assert topics[0].name == "Check-in"
     assert "name: Sign" in capsys.readouterr().out
-    assert not any(
-        isinstance(q, raw.functions.messages.GetDialogs)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.GetDialogs)
 
 
 @pytest.mark.asyncio
@@ -336,11 +314,7 @@ async def test_scheduled_messages(worker, telegram_server, capsys):
     )
     await worker.get_schedule_messages(-1000000000005)
 
-    sent = next(
-        q
-        for q in telegram_server.queries
-        if isinstance(q, raw.functions.messages.SendMessage)
-    )
+    (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
     assert sent.schedule_date > 0
     assert sent.reply_to.reply_to_msg_id == 7
     assert "scheduled" in capsys.readouterr().out
@@ -489,12 +463,8 @@ async def test_captcha_actions_use_parsed_keyboard_and_download(
     ai_tools.choose_option_by_image.assert_awaited_once_with(
         b"image", "Choose the item", [(0, "Phone"), (1, "TV")], sys_prompt=None
     )
-    callback = next(
-        q
-        for q in telegram_server.queries
-        if isinstance(q, raw.functions.messages.GetBotCallbackAnswer)
-    )
-    assert callback.data == b"tv"
+    callbacks = telegram_server.calls(raw.functions.messages.GetBotCallbackAnswer)
+    assert [q.data for q in callbacks] == [b"tv", b"tv", b"tv"]
     assert Counter(telegram_server.started) == Counter(telegram_server.stopped)
 
 
@@ -555,8 +525,8 @@ async def test_raw_updates_reach_worker_handlers(
             ]
         )
     await worker.login(num_of_dialogs=1, print_chat=False)
-    telegram_server.responses[raw.functions.messages.SendMessage] = lambda query: (
-        telegram_server.updates(telegram_server.message(text=query.message))
+    telegram_server.responses[raw.functions.messages.SendMessage] = (
+        telegram_server.echo_message
     )
     telegram_server.responses[raw.functions.messages.ForwardMessages] = (
         telegram_server.updates(telegram_server.message())
@@ -604,9 +574,8 @@ async def test_raw_updates_reach_worker_handlers(
         assert worker.context.chat_messages[route][10] is seen[0]
     else:
         assert any(
-            isinstance(query, raw.functions.messages.SendMessage)
-            and query.message == "reply"
-            for query in telegram_server.queries
+            q.message == "reply"
+            for q in telegram_server.calls(raw.functions.messages.SendMessage)
         )
         if worker_cls is UserAutomation:
             assert any(
