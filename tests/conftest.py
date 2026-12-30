@@ -104,3 +104,16 @@ def telegram_server(monkeypatch, tmp_path, no_api_delay):
     monkeypatch.setattr(Session, "stop", stop)
     monkeypatch.setattr(Session, "invoke", invoke)
     return server
+
+
+@pytest.fixture
+def api_settings(tmp_path):
+    from tests.api import TOKEN
+    from tg_signer.api import ApiSettings
+
+    return ApiSettings(
+        workdir=tmp_path,
+        session_dir=tmp_path / "sessions",
+        log_dir=tmp_path / "logs",
+        api_token=TOKEN,
+    )

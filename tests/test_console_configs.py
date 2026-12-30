@@ -1,20 +1,11 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
-from tests.test_api import AUTH, TOKEN, signer_payload
-from tg_signer.api import ApiSettings, create_app
+from tests.api import auth_client, signer_payload
 from tg_signer.automation.config_io import automation_path, read_automation
 from tg_signer.sign_record_store import SignRecordStore
 from tg_signer.task_manager import WorkerRuntime
-
-
-@pytest.fixture
-def api_settings(tmp_path):
-    return ApiSettings(
-        workdir=tmp_path, session_dir=tmp_path / "sessions", api_token=TOKEN
-    )
 
 
 @pytest.fixture
@@ -23,7 +14,7 @@ def client(api_settings, monkeypatch):
         await stop_event.wait()
 
     monkeypatch.setattr(WorkerRuntime, "run", run)
-    with TestClient(create_app(api_settings), headers=AUTH) as client:
+    with auth_client(api_settings) as client:
         yield client
 
 

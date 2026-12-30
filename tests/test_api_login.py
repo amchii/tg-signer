@@ -6,31 +6,23 @@ from fastapi.testclient import TestClient
 from pyrogram import errors, raw
 from pyrogram.client import Auth
 
-from tests.test_api import AUTH, TOKEN
+from tests.api import AUTH, auth_client
 from tg_signer import core
-from tg_signer.api import ApiSettings, create_app
+from tg_signer.api import create_app
 from tg_signer.locks import acquire_session_lease
-
-
-@pytest.fixture
-def settings(tmp_path, telegram_server, monkeypatch):
-    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
-    return ApiSettings(
-        workdir=tmp_path / "state",
-        session_dir=tmp_path / "sessions",
-        api_token=TOKEN,
-        session_string=telegram_server.session_string,
-        in_memory=True,
-    )
-
 
 LOGIN = "/api/v1/accounts/login"
 ACCOUNT = {"account": "alice"}
 
 
+@pytest.fixture
+def settings(api_settings):
+    return replace(api_settings, in_memory=True)
+
+
 @pytest.mark.parametrize("memory", [True, False])
 def test_session_import_check_and_logout(settings, memory, telegram_server):
-    settings = replace(settings, session_string=None, in_memory=memory)
+    settings = replace(settings, in_memory=memory)
     telegram_server.responses[raw.functions.auth.LogOut] = raw.types.auth.LoggedOut()
     session = telegram_server.session_string
     payload = {**ACCOUNT, "session_string": session}
@@ -67,14 +59,14 @@ def test_session_import_check_and_logout(settings, memory, telegram_server):
 
 
 def test_login_permissions_and_failed_replacement(settings, telegram_server):
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    fixed = replace(settings, session_string=telegram_server.session_string)
+    with auth_client(fixed) as client:
         assert client.post(LOGIN, json={**ACCOUNT, "phone": "+123"}).status_code == 409
         assert client.post("/api/v1/accounts/logout", json=ACCOUNT).status_code == 409
-    settings = replace(settings, session_string=None)
     settings.session_dir.mkdir()
     path = settings.session_dir / "alice.session_string"
     path.write_text(telegram_server.session_string)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert (
             client.post(LOGIN, json={"account": "../bad", "phone": "1"}).status_code
             == 422
@@ -90,7 +82,7 @@ def test_login_permissions_and_failed_replacement(settings, telegram_server):
 @pytest.mark.parametrize("mode", ["code", "password", "cancel", "shutdown"])
 @pytest.mark.parametrize("memory", [False, True])
 def test_phone_login(settings, telegram_server, monkeypatch, mode, memory):
-    settings = replace(settings, session_string=None, in_memory=memory)
+    settings = replace(settings, in_memory=memory)
     monkeypatch.setattr(Auth, "create", AsyncMock(return_value=bytes(256)))
     telegram_server.responses[raw.functions.auth.SendCode] = raw.types.auth.SentCode(
         type=raw.types.auth.SentCodeTypeApp(length=5), phone_code_hash="secret"
@@ -149,9 +141,9 @@ def test_phone_login(settings, telegram_server, monkeypatch, mode, memory):
 def test_relogin_succeeds_when_user_cache_is_unwritable(
     settings, telegram_server, memory, monkeypatch, caplog
 ):
-    settings = replace(settings, session_string=None, in_memory=memory)
+    settings = replace(settings, in_memory=memory)
     payload = {**ACCOUNT, "session_string": telegram_server.session_string}
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.post(LOGIN, json=payload).status_code == 200
         monkeypatch.setattr(
             core.UserSigner, "get_user_dir", Mock(side_effect=PermissionError)
@@ -167,15 +159,13 @@ def test_relogin_succeeds_when_user_cache_is_unwritable(
 
 
 def test_memory_login_ignores_same_name_file_lease(settings, telegram_server):
-    settings = replace(settings, session_string=None)
     payload = {**ACCOUNT, "session_string": telegram_server.session_string}
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         with acquire_session_lease(settings.session_dir, "alice"):
             assert client.post(LOGIN, json=payload).status_code == 200
 
 
 def test_memory_login_cannot_replace_busy_session(settings, telegram_server):
-    settings = replace(settings, session_string=None)
     app = create_app(settings)
     with TestClient(app, headers=AUTH) as client:
         app.state.runtime.sessions["alice"] = "old-session"
@@ -192,9 +182,8 @@ def test_memory_login_cannot_replace_busy_session(settings, telegram_server):
 
 
 def test_memory_logout_preserves_session_on_network_error(settings, telegram_server):
-    settings = replace(settings, session_string=None)
     telegram_server.responses[raw.functions.auth.LogOut] = ConnectionError()
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         payload = {**ACCOUNT, "session_string": telegram_server.session_string}
         assert client.post(LOGIN, json=payload).status_code == 200
         assert client.post("/api/v1/accounts/logout", json=ACCOUNT).status_code == 502
@@ -208,9 +197,8 @@ def test_memory_logout_preserves_session_on_network_error(settings, telegram_ser
 def test_logout_revokes_all_aliases_of_same_memory_session(
     settings, telegram_server, result
 ):
-    settings = replace(settings, session_string=None)
     telegram_server.responses[raw.functions.auth.LogOut] = result
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         for account in ("alice", "bob"):
             r = client.post(
                 LOGIN,

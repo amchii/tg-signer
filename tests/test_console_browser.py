@@ -2,19 +2,28 @@
 
 import json
 import os
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 from pyrogram import raw
 
-from tests.test_api import AUTH, TOKEN
-from tg_signer import core
-from tg_signer.api import ApiSettings, create_app
+from tests.api import AUTH, TOKEN
+from tg_signer.api import create_app
 from tg_signer.sign_record_store import SignRecordStore
 
 playwright = pytest.importorskip("playwright.sync_api")
 expect = playwright.expect
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with playwright.sync_playwright() as driver:
+        with driver.chromium.launch(
+            executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+        ) as browser:
+            yield browser
 
 
 @pytest.fixture
@@ -23,18 +32,13 @@ def console_locale():
 
 
 @pytest.fixture
-def console(tmp_path, monkeypatch, telegram_server, request, console_locale):
-    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
+def console(
+    browser, api_settings, monkeypatch, telegram_server, request, console_locale
+):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    settings = ApiSettings(
-        workdir=tmp_path,
-        session_dir=tmp_path / "sessions",
-        api_token=TOKEN,
-        account="alice",
-        stop_timeout=0.5,
-    )
-    telegram_server.responses[raw.functions.messages.SendMessage] = lambda q: (
-        telegram_server.updates(telegram_server.message(text=q.message))
+    settings = replace(api_settings, account="alice", stop_timeout=0.5)
+    telegram_server.responses[raw.functions.messages.SendMessage] = (
+        telegram_server.echo_message
     )
     with TestClient(create_app(settings)) as client:
         for account in getattr(request, "param", ("alice", "bob")):
@@ -70,26 +74,25 @@ def console(tmp_path, monkeypatch, telegram_server, request, console_locale):
                 body=response.content,
             )
 
-        with playwright.sync_playwright() as driver:
-            browser = driver.chromium.launch(
-                executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
-            )
-            try:
-                page = browser.new_page(
-                    viewport={"width": 1360, "height": 900}, locale=console_locale
-                )
-                page.set_default_timeout(6000)
-                errors = []
-                page.on("pageerror", lambda e: errors.append(str(e)))
-                page.route("**/*", handle)
-                page.goto("http://console.test/console/")
-                page.fill("#api-token", TOKEN)
-                page.click("#auth-form button[type=submit]")
-                expect(page.locator(".app-shell")).to_be_visible()
-                yield page
-                assert not errors
-            finally:
-                browser.close()
+        with browser.new_context(
+            viewport={"width": 1360, "height": 900}, locale=console_locale
+        ) as context:
+            page = context.new_page()
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/*", handle)
+            page.goto("http://console.test/console/")
+            page.fill("#api-token", TOKEN)
+            page.click("#auth-form button[type=submit]")
+            expect(page.locator(".app-shell")).to_be_visible()
+            yield page
+            assert not errors
+
+
+def save_config(page):
+    page.click("#save-config")
+    expect(page.locator("#config-status")).to_contain_text("已保存")
 
 
 @pytest.mark.parametrize("console_locale", ["en-US"])
@@ -211,10 +214,7 @@ def test_first_login_from_draft_and_chat_discovery(console, telegram_server):
     page.click('.nav-item[href="#/overview"]')
     expect(page.locator("#setup-title")).to_contain_text("你想让账户做什么")
     expect(page.locator("#first-account")).to_be_hidden()
-    assert not any(
-        isinstance(q, raw.functions.messages.SendMessage)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
 def test_create_check_in_and_read_logs(console, telegram_server):
@@ -229,8 +229,7 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     page.get_by_label("动作间隔（秒）", exact=True).fill("0")
     page.get_by_text("随机延迟与对话间隔", exact=True).click()
     page.get_by_label("对话间隔（秒）", exact=True).fill("0")
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     page.click("#run-config")
     expect(page.locator("#task-review")).to_contain_text("话题 7")
     expect(page.locator("#task-review")).to_contain_text("checkin")
@@ -246,16 +245,9 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     page.click("#task-log-dialog .dialog-close")
     page.click('.nav-item[href="#/activity"]')
     expect(page.locator("#record-metrics")).to_contain_text("100.0%")
-    sent = [
-        q
-        for q in telegram_server.queries
-        if isinstance(q, raw.functions.messages.SendMessage)
-    ]
-    assert (
-        len(sent) == 1
-        and sent[0].message == "checkin"
-        and sent[0].reply_to.reply_to_msg_id == 7
-    )
+    (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
+    assert sent.message == "checkin"
+    assert sent.reply_to.reply_to_msg_id == 7
 
 
 @pytest.mark.parametrize("console", [()], indirect=True)
@@ -288,8 +280,7 @@ def test_start_dialog_guides_to_config_and_login(console, telegram_server):
     page.get_by_role("button", name="使用示例「每日签到」").click()
     expect(page.locator("#config-name")).to_have_value("每日签到 2")
     page.locator(".chat-id").fill("@second")
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     page.click('.nav-item[href="#/overview"]')
     page.click("#quick-start")
     expect(page.locator("#task-name")).to_have_value("")
@@ -301,10 +292,7 @@ def test_start_dialog_guides_to_config_and_login(console, telegram_server):
     page.select_option("#task-kind", "monitor")
     expect(page.locator("#task-review")).to_be_hidden()
     expect(page.locator("#submit-task")).to_be_disabled()
-    assert not any(
-        isinstance(q, raw.functions.messages.SendMessage)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
 def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
@@ -351,17 +339,13 @@ def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
     page.click("#save-config")
     expect(delay).to_be_focused()
     delay.fill("120")
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     expect(cron).to_have_value("0 8,16 * * *")
     expect(delay).to_be_visible()
     expect(delay).to_have_value("120")
     expect(page.locator("#config-review")).to_contain_text("随机延迟 0–120 秒")
     expect(page.locator("#start-config")).to_have_class("button button-primary")
-    assert not any(
-        isinstance(q, raw.functions.messages.SendMessage)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
 def test_monitor_automation_and_multiple_accounts(console, telegram_server):
@@ -379,8 +363,7 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     view.get_by_text("测试匹配").click()
     expect(view.locator(".result-list")).to_contain_text("world")
     view.locator(".dialog-close").click()
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     page.click("#start-config")
     expect(page.locator("#task-kind")).to_have_value("monitor")
     page.check("#task-multi")
@@ -403,13 +386,9 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     data = json.loads(page.locator("#config-editor").input_value())
     assert data["rules"][0]["handlers"][0]["handler"] == "send_text"
     page.click("#form-mode")
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
-    assert not any(
-        isinstance(q, raw.functions.messages.SendMessage)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
 def test_rule_examples_preview_and_scope(console, telegram_server):
@@ -450,15 +429,8 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     view.get_by_text("测试匹配").click()
     expect(view.locator(".result-list")).to_contain_text("转发原消息")
     view.locator(".dialog-close").click()
-    assert not any(
-        isinstance(
-            q,
-            (
-                raw.functions.messages.SendMessage,
-                raw.functions.messages.ForwardMessages,
-            ),
-        )
-        for q in telegram_server.queries
+    assert not telegram_server.calls(
+        raw.functions.messages.SendMessage, raw.functions.messages.ForwardMessages
     )
 
 
@@ -474,8 +446,7 @@ def test_timer_example_and_custom_interval(console):
     destination.fill("-1000000000005")
     page.get_by_label("执行周期", exact=True).select_option("interval")
     page.get_by_label("固定间隔（秒）", exact=True).fill("300")
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     expect(page.locator("#config-review")).to_contain_text("每 300 秒")
     page.click("#json-mode")
     data = json.loads(page.locator("#config-editor").input_value())["rules"][0]
@@ -495,10 +466,7 @@ def test_message_tools_and_settings(console, telegram_server):
     page.fill("#tool-text", "hello")
     page.once("dialog", lambda d: d.dismiss())
     page.click("#tool-submit")
-    assert not any(
-        isinstance(q, raw.functions.messages.SendMessage)
-        for q in telegram_server.queries
-    )
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
     page.once("dialog", lambda d: d.accept())
     page.click("#tool-submit")
     expect(page.locator("#tool-result")).to_contain_text("消息已发送")
@@ -534,14 +502,12 @@ def test_yaml_draft_and_backup(console, tmp_path):
     page.click(".topbar .language-switch")
     text = "# 保留注释\nrules: []\n"
     page.get_by_label("YAML 配置内容").fill(text)
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     text = "# 新的注释\nrules: []\n"
     page.get_by_label("YAML 配置内容").fill(text)
     page.click("#form-mode")
     expect(page.locator("#dirty-indicator")).to_be_visible()
-    page.click("#save-config")
-    expect(page.locator("#config-status")).to_contain_text("已保存")
+    save_config(page)
     expect(page.locator("#config-editor")).to_have_value(text)
     page.on("dialog", lambda d: d.accept())
     with page.expect_download() as info:

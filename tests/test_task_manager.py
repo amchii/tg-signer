@@ -15,6 +15,10 @@ from tg_signer.task_manager import (
 )
 
 
+async def wait_for_stop(_spec, stop_event):
+    await stop_event.wait()
+
+
 @pytest.mark.asyncio
 async def test_one_shot_task_completes_with_result():
     async def runner(spec, stop_event):
@@ -24,13 +28,7 @@ async def test_one_shot_task_completes_with_result():
 
     manager = TaskManager(runner)
     task = await manager.start(
-        TaskSpec(
-            kind="signer",
-            mode="one_shot",
-            task_name="daily",
-            account="acct",
-            folder="Sign",
-        )
+        TaskSpec("signer", "one_shot", "daily", "acct", folder="Sign")
     )
     await task.asyncio_task
 
@@ -43,16 +41,8 @@ async def test_one_shot_task_completes_with_result():
 
 @pytest.mark.asyncio
 async def test_duplicate_active_task_is_rejected_and_stop_is_idempotent():
-    async def runner(_spec, stop_event):
-        await stop_event.wait()
-
-    manager = TaskManager(runner)
-    spec = TaskSpec(
-        kind="monitor",
-        mode="persistent",
-        task_name="watch",
-        account="acct",
-    )
+    manager = TaskManager(wait_for_stop)
+    spec = TaskSpec("monitor", "persistent", "watch", "acct")
     task = await manager.start(spec)
     await asyncio.sleep(0)
 
@@ -68,29 +58,12 @@ async def test_duplicate_active_task_is_rejected_and_stop_is_idempotent():
 
 @pytest.mark.asyncio
 async def test_one_shot_cannot_bypass_persistent_task_active_key():
-    async def runner(_spec, stop_event):
-        await stop_event.wait()
-
-    manager = TaskManager(runner)
-    persistent = await manager.start(
-        TaskSpec(
-            kind="signer",
-            mode="persistent",
-            task_name="daily",
-            account="acct",
-        )
-    )
+    manager = TaskManager(wait_for_stop)
+    persistent = await manager.start(TaskSpec("signer", "persistent", "daily", "acct"))
     await asyncio.sleep(0)
 
     with pytest.raises(TaskConflictError):
-        await manager.start(
-            TaskSpec(
-                kind="signer",
-                mode="one_shot",
-                task_name="daily",
-                account="acct",
-            )
-        )
+        await manager.start(TaskSpec("signer", "one_shot", "daily", "acct"))
 
     await manager.stop(persistent.id)
 
@@ -101,14 +74,7 @@ async def test_runner_exception_is_isolated():
         raise ValueError("broken")
 
     manager = TaskManager(runner)
-    task = await manager.start(
-        TaskSpec(
-            kind="automation",
-            mode="persistent",
-            task_name="rules",
-            account="acct",
-        )
-    )
+    task = await manager.start(TaskSpec("automation", "persistent", "rules", "acct"))
     await task.asyncio_task
 
     assert task.status == "failed"
@@ -122,14 +88,7 @@ async def test_stop_cancels_runner_after_timeout():
         await asyncio.Event().wait()
 
     manager = TaskManager(runner, stop_timeout=0.01)
-    task = await manager.start(
-        TaskSpec(
-            kind="signer",
-            mode="persistent",
-            task_name="daily",
-            account="acct",
-        )
-    )
+    task = await manager.start(TaskSpec("signer", "persistent", "daily", "acct"))
     await asyncio.sleep(0)
 
     await manager.stop(task.id)
@@ -148,19 +107,8 @@ async def test_stop_timeout_also_bounds_cancellation_cleanup():
         except asyncio.CancelledError:
             await cleanup_release.wait()
 
-    manager = TaskManager(
-        runner,
-        stop_timeout=0.01,
-        cancel_timeout=0.01,
-    )
-    task = await manager.start(
-        TaskSpec(
-            kind="signer",
-            mode="persistent",
-            task_name="daily",
-            account="acct",
-        )
-    )
+    manager = TaskManager(runner, stop_timeout=0.01, cancel_timeout=0.01)
+    task = await manager.start(TaskSpec("signer", "persistent", "daily", "acct"))
     await asyncio.sleep(0)
     loop = asyncio.get_running_loop()
     started_at = loop.time()
@@ -211,19 +159,9 @@ async def test_slow_history_does_not_cancel_stops_or_block_restart(
 
 @pytest.mark.asyncio
 async def test_shutdown_stops_all_active_tasks():
-    async def runner(_spec, stop_event):
-        await stop_event.wait()
-
-    manager = TaskManager(runner)
+    manager = TaskManager(wait_for_stop)
     tasks = [
-        await manager.start(
-            TaskSpec(
-                kind="signer",
-                mode="persistent",
-                task_name=f"task-{index}",
-                account="acct",
-            )
-        )
+        await manager.start(TaskSpec("signer", "persistent", f"task-{index}", "acct"))
         for index in range(2)
     ]
 

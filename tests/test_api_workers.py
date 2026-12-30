@@ -12,9 +12,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pyrogram import errors, raw
 
-from tests.test_api import AUTH, TOKEN
+from tests.api import AUTH, auth_client, wait_task
 from tg_signer import core
-from tg_signer.api import ApiSettings, create_app
+from tg_signer.api import create_app
 from tg_signer.config import (
     AutomationConfig,
     MonitorConfig,
@@ -31,21 +31,18 @@ CHAT = -1000000000005
 
 
 @pytest.fixture
-def settings(tmp_path, telegram_server, monkeypatch):
-    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0)
+def settings(api_settings, telegram_server):
     telegram_server.responses[raw.functions.contacts.ResolveUsername] = (
         errors.UsernameNotOccupied("bad")
     )
-    telegram_server.responses[raw.functions.messages.SendMessage] = lambda q: (
-        telegram_server.updates(telegram_server.message(text=q.message))
+    telegram_server.responses[raw.functions.messages.SendMessage] = (
+        telegram_server.echo_message
     )
-    return ApiSettings(
-        workdir=tmp_path / "state",
-        session_dir=tmp_path / "sessions",
-        log_dir=tmp_path / "logs",
-        api_token=TOKEN,
-        session_string=telegram_server.session_string,
+    return replace(
+        api_settings,
+        workdir=api_settings.workdir / "state",
         in_memory=True,
+        session_string=telegram_server.session_string,
     )
 
 
@@ -72,12 +69,12 @@ def run_once(client, **options):
     )
     assert response.status_code == 202
     task_id = response.json()["id"]
-    for _ in range(300):
-        task = client.get(f"/api/v1/tasks/{task_id}").json()
-        if task["status"] in ("completed", "failed", "stopped"):
-            return task
-        time.sleep(0.02)
-    pytest.fail("单次签到未结束")
+    return wait_task(
+        client,
+        f"/api/v1/tasks/{task_id}",
+        lambda task: task["status"] in ("completed", "failed", "stopped"),
+        timeout=6,
+    )
 
 
 @pytest.mark.parametrize(
@@ -90,7 +87,7 @@ def run_once(client, **options):
     ],
 )
 def test_sign_results_and_records(settings, chats, outcome, succeeded):
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, *chats)
         task = run_once(client)
         assert task["status"] == ("completed" if succeeded else "failed")
@@ -113,7 +110,7 @@ def test_missing_folder_warns_and_runs_configured_chat_only(
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
         raw.types.messages.DialogFilters(filters=[])
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         if warm_login:
             assert run_once(client)["status"] == "completed"
@@ -143,7 +140,7 @@ def test_missing_folder_warns_and_runs_configured_chat_only(
 def test_missing_ai_config_does_not_prompt(settings, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("不应交互"))
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT, action=ReplyByCalculationProblemAction())
         task = run_once(client)
         assert task["status"] == "failed"
@@ -157,7 +154,7 @@ def test_missing_session_fails_without_connecting(settings, monkeypatch):
         pytest.fail("未登录的服务端账号不应建立连接")
 
     monkeypatch.setattr(core.Client, "connect", unexpected)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         task = run_once(client)
         assert task["status"] == "failed"
@@ -173,7 +170,7 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
     config = settings.workdir / "automations" / "rules" / "config.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps(AutomationConfig().to_jsonable()))
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         assert (
             client.put(
@@ -233,12 +230,21 @@ def test_shared_workers_release_handlers_on_shutdown(settings, telegram_server):
     assert len(telegram_server.started) == len(telegram_server.stopped)
 
 
+def wait_for_schedule(client, *, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if "下次运行时间" in client.get("/api/v1/logs/signer.log").text:
+            return
+        time.sleep(0.02)
+    pytest.fail("签到任务未继续调度")
+
+
 def test_recovered_signer_obeys_schedule_and_fixed_account(
     settings, telegram_server, monkeypatch
 ):
     now = core.get_now().replace(hour=12)
     monkeypatch.setattr(core, "get_now", lambda: now)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         assert run_once(client)["status"] == "completed"
     core.forget_client(next(iter(core._CLIENT_INSTANCES)))
@@ -252,13 +258,8 @@ def test_recovered_signer_obeys_schedule_and_fixed_account(
             for account in ("other", settings.account)
         ]
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
-        for _ in range(200):
-            if "下次运行时间" in client.get("/api/v1/logs/signer.log").text:
-                break
-            time.sleep(0.02)
-        else:
-            pytest.fail("恢复后未继续调度")
+    with auth_client(settings) as client:
+        wait_for_schedule(client, timeout=4)
         tasks = {
             task["account"]: task
             for task in client.get("/api/v1/tasks").json()
@@ -267,13 +268,7 @@ def test_recovered_signer_obeys_schedule_and_fixed_account(
         assert tasks["other"]["status"] == "failed"
         assert "绑定其他账户" in tasks["other"]["error"]
         assert tasks[settings.account]["status"] == "running"
-        assert (
-            sum(
-                isinstance(query, raw.functions.messages.SendMessage)
-                for query in telegram_server.queries
-            )
-            == 1
-        )
+        assert len(telegram_server.calls(raw.functions.messages.SendMessage)) == 1
     assert [item["account"] for item in history.active()] == [settings.account]
     assert telegram_server.session_string not in history.active_path.read_text()
 
@@ -304,7 +299,7 @@ def test_recovered_signer_runs_only_when_due_after_midnight(
     monkeypatch.setattr(
         core.UserSigner, "sleep_or_stop", staticmethod(advance_to_schedule)
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         client.post("/api/v1/tasks", json={"kind": "signer", "task_name": "daily"})
         assert waiting.wait(timeout=5)
@@ -313,7 +308,7 @@ def test_recovered_signer_runs_only_when_due_after_midnight(
     core.forget_client(next(iter(core._CLIENT_INSTANCES)))
     waiting.clear()
     now = first.replace(day=2, hour=restart_hour)
-    with TestClient(create_app(settings), headers=AUTH):
+    with auth_client(settings):
         assert waiting.wait(timeout=5)
         assert sent == [first, first.replace(day=2, hour=max(6, restart_hour))]
 
@@ -323,23 +318,20 @@ def test_recovery_rejects_different_telegram_user_with_same_account(
 ):
     history = TaskHistoryStore(settings.workdir)
     spec = TaskSpec("signer", "persistent", "daily", settings.account)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
     history.save_active([{**spec.parameters(), "user_id": telegram_server.me.id + 1}])
-    with TestClient(create_app(settings), headers=AUTH) as client:
-        for _ in range(100):
-            (task,) = client.get("/api/v1/tasks").json()
-            if task["status"] == "failed":
-                break
-            time.sleep(0.02)
-        assert task["status"] == "failed"
+    with auth_client(settings) as client:
+        (task,) = client.get("/api/v1/tasks").json()
+        task = wait_task(
+            client,
+            f"/api/v1/tasks/{task['id']}",
+            lambda t: t["status"] == "failed",
+            timeout=2,
+        )
         assert "Telegram 用户与原任务不一致" in task["error"]
-        assert not any(
-            isinstance(
-                q,
-                (raw.functions.messages.GetDialogs, raw.functions.messages.SendMessage),
-            )
-            for q in telegram_server.queries
+        assert not telegram_server.calls(
+            raw.functions.messages.GetDialogs, raw.functions.messages.SendMessage
         )
     assert history.active() == []
 
@@ -355,7 +347,7 @@ def test_recovery_without_memory_session_requires_login(settings, telegram_serve
             }
         ]
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         (task,) = client.get("/api/v1/tasks").json()
         assert task["status"] == "failed"
         assert "重新登录" in task["error"]
@@ -368,7 +360,7 @@ def test_task_error_hides_internal_details(settings, monkeypatch):
         raise OSError(f"{settings.session_dir}/secret.session_string test-credential")
 
     monkeypatch.setattr(core.UserSigner, "_discover_chats", fail_discovery)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         task = run_once(client)
         assert task["status"] == "failed"
@@ -401,7 +393,7 @@ async def test_server_disallows_interactive_fallbacks(signer_factory):
 
 
 def test_failed_rerun_keeps_last_success(settings):
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         assert run_once(client)["status"] == "completed"
         previous = client.get("/api/v1/sign-records").json()
@@ -413,7 +405,7 @@ def test_failed_rerun_keeps_last_success(settings):
 
 def test_in_memory_server_recovers_after_console_login(settings, telegram_server):
     settings = replace(settings, session_string=None, in_memory=True)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         first = run_once(client)
         assert first["status"] == "failed"
@@ -443,7 +435,7 @@ def test_api_exposes_only_task_events(settings, monkeypatch):
     settings.log_dir.mkdir()
     for name in ("tasks.log", "tg-signer.log", "error.log", "warn.log"):
         (settings.log_dir / name).write_text("synthetic-error-marker")
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         task = run_once(client)
         assert task["status"] == "failed"
@@ -459,7 +451,7 @@ def test_api_exposes_only_task_events(settings, monkeypatch):
         assert "running" in lines[-2]
         assert client.get("/api/v1/logs/tasks.log?tail=1").json()["lines"] == lines[-1:]
         assert client.get("/api/v1/logs/tasks.log?tail=2001").status_code == 422
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/logs/tasks.log").json()["lines"] == []
 
 
@@ -500,7 +492,7 @@ def test_session_revoked_during_action_is_reported(settings, telegram_server):
     telegram_server.responses[raw.functions.messages.SendMessage] = (
         errors.SessionRevoked()
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         task = run_once(client)
         assert task["status"] == "failed"
@@ -558,7 +550,7 @@ def test_accounts_respect_session_mode(settings, in_memory, names):
 def test_fixed_session_lists_one_account_and_rejects_other_names(
     settings, telegram_server
 ):
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/accounts").json() == {
             "default_account": "my_account",
             "fixed": True,
@@ -578,7 +570,7 @@ def test_fixed_session_lists_one_account_and_rejects_other_names(
 @pytest.mark.parametrize("memory", [False, True])
 def test_first_check_in_from_empty_console(settings, telegram_server, memory):
     settings = replace(settings, session_string=None, in_memory=memory)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/accounts").json()["accounts"] == []
         assert client.post(
             "/api/v1/accounts/login",
@@ -606,16 +598,11 @@ def test_first_check_in_from_empty_console(settings, telegram_server, memory):
         assert client.put(path, json=config).status_code == 200
         task = run_once(client, account="alice")
         assert task["result"]["outcome"] == "success"
-        sent = [
-            q
-            for q in telegram_server.queries
-            if isinstance(q, raw.functions.messages.SendMessage)
-        ]
-        assert len(sent) == 1
+        (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
         assert not (settings.session_dir / "alice.session_string").exists()
         assert (settings.session_dir / "alice.session").exists() == (not memory)
-        assert sent[0].message == "checkin"
-        assert sent[0].reply_to.reply_to_msg_id == topic["id"]
+        assert sent.message == "checkin"
+        assert sent.reply_to.reply_to_msg_id == topic["id"]
         assert client.get("/api/v1/sign-records").json()
 
 
@@ -653,22 +640,16 @@ def test_refresh_chats_and_select_topic(settings, telegram_server):
             assert client.get("/api/v1/users/123456/chats").json() == chats
         assert "access_hash" not in response.text
         assert_discovered_topic(client, telegram_server)
-        assert (
-            sum(
-                isinstance(q, raw.functions.messages.GetDialogs)
-                for q in telegram_server.queries
-            )
-            == 2
-        )
+        assert len(telegram_server.calls(raw.functions.messages.GetDialogs)) == 2
     assert not SESSION_LEASES._states
 
 
 def test_recent_chats_from_disk_after_restart(settings, telegram_server):
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         chats = client.post("/api/v1/chats/refresh", json={}).json()
     path = settings.workdir / "users" / "123456" / "latest_chats.json"
     count = len(telegram_server.started)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         snapshot = client.get("/api/v1/chats").json()
         assert snapshot["chats"] == chats
         timestamp = datetime.fromisoformat(
@@ -709,7 +690,7 @@ def test_discover_folders_and_run_by_id(settings, telegram_server):
             state=raw.types.updates.State(pts=1, qts=0, date=0, seq=1, unread_count=0),
         )
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/folders").json() == {
             "updated_at": None,
             "folders": [],
@@ -748,10 +729,7 @@ def test_discover_folders_and_run_by_id(settings, telegram_server):
             )
         assert client.get("/api/v1/users/123456/chats").json() == before["chats"]
         assert client.get("/api/v1/chats").json() == before
-        assert not any(
-            isinstance(q, raw.functions.messages.GetDialogs)
-            for q in telegram_server.queries
-        )
+        assert not telegram_server.calls(raw.functions.messages.GetDialogs)
         configure(client, CHAT)
         assert run_once(client, folder="7")["status"] == "completed"
         assert run_once(client, folder="8")["status"] == "failed"
@@ -787,7 +765,7 @@ def test_task_logs_are_isolated_across_runs_of_same_config(settings):
         assert str(CHAT) not in str(failed)
         assert second["error"] in failed["lines"][-1]
         assert "lines" not in client.get("/api/v1/tasks").text
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get(path).json() == log
         assert client.get(f"/api/v1/tasks/{second['id']}/logs").json() == failed
         assert client.get("/api/v1/tasks").json() == [second, first]
@@ -796,7 +774,7 @@ def test_task_logs_are_isolated_across_runs_of_same_config(settings):
 
 def test_sign_log_contains_progress_without_diagnostics(settings, telegram_server):
     marker = "private-message-marker"
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT, "@bad", action=SendTextAction(text=marker))
         assert run_once(client)["result"]["outcome"] == "partial"
         response = client.get("/api/v1/logs/signer.log")
@@ -828,7 +806,7 @@ def test_sign_log_contains_progress_without_diagnostics(settings, telegram_serve
             client.get("/api/v1/logs/signer.log?tail=1").json()["lines"] == lines[-1:]
         )
         assert marker not in client.get("/api/v1/logs/tasks.log").text
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/logs/signer.log").json()["lines"] == []
 
 
@@ -856,7 +834,7 @@ def test_folder_cache_offline_across_restart_and_failed_refresh(
     path = settings.workdir / "users" / str(telegram_server.me.id) / "folders.json"
     assert json.loads(path.read_text()) == cached
     before = len(telegram_server.started)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/folders").json() == cached
         assert len(telegram_server.started) == before
         telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
@@ -864,9 +842,8 @@ def test_folder_cache_offline_across_restart_and_failed_refresh(
         )
         assert client.post("/api/v1/folders/refresh", json={}).status_code == 502
         assert client.get("/api/v1/folders").json() == cached
-    with TestClient(
-        create_app(replace(settings, session_string="different-test-session")),
-        headers=AUTH,
+    with auth_client(
+        replace(settings, session_string="different-test-session")
     ) as client:
         assert client.get("/api/v1/folders").json() == {
             "updated_at": None,
@@ -896,9 +873,7 @@ def test_timeout_during_client_start_disconnects_before_releasing_lease(
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
         raw.types.messages.DialogFilters(filters=[])
     )
-    with TestClient(
-        create_app(replace(settings, request_timeout=0.25)), headers=AUTH
-    ) as client:
+    with auth_client(replace(settings, request_timeout=0.25)) as client:
         response = client.post("/api/v1/folders/refresh", json={})
         assert response.status_code == 504
         (app,) = core._CLIENT_INSTANCES.values()
@@ -916,7 +891,7 @@ def test_memory_login_is_process_local(settings, telegram_server):
     settings.session_dir.mkdir()
     legacy = settings.session_dir / "my_account.session_string"
     legacy.write_bytes(b"\xff")
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/accounts").json()["accounts"] == []
         response = client.post(
             "/api/v1/accounts/login",
@@ -936,7 +911,7 @@ def test_memory_login_is_process_local(settings, telegram_server):
             if f.is_file()
         )
 
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         assert client.get("/api/v1/accounts").json()["accounts"] == []
         assert run_once(client)["status"] == "failed"
     assert not SESSION_LEASES._states
@@ -946,7 +921,7 @@ def test_missing_folder_warning_visible_while_scheduled(settings, telegram_serve
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
         raw.types.messages.DialogFilters(filters=[])
     )
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         response = client.post(
             "/api/v1/tasks",
@@ -954,50 +929,31 @@ def test_missing_folder_warning_visible_while_scheduled(settings, telegram_serve
         )
         assert response.status_code == 201
         task_url = f"/api/v1/tasks/{response.json()['id']}"
-        for _ in range(100):
-            if "下次运行时间" in client.get("/api/v1/logs/signer.log").text:
-                break
-            time.sleep(0.02)
-        else:
-            pytest.fail("缺失 Folder 后未继续调度")
+        wait_for_schedule(client, timeout=2)
         task = client.get(task_url).json()
         assert task["status"] == "running"
         assert "重新选择 Folder" in task["warning"]
         assert task["warning"] == client.get("/api/v1/tasks").json()[0]["warning"]
-        assert not any(
-            isinstance(q, raw.functions.messages.GetDialogs)
-            for q in telegram_server.queries
-        )
+        assert not telegram_server.calls(raw.functions.messages.GetDialogs)
         assert client.post(task_url + "/stop").json()["status"] == "stopped"
 
 
-def test_cli_folder_cache_shared_with_console(settings, telegram_server):
-    from click.testing import CliRunner
-
-    from tg_signer.cli.signer import tg_signer
-
+def test_cli_folder_cache_shared_with_console(settings, telegram_server, invoke_cli):
     telegram_server.responses[raw.functions.messages.GetDialogFilters] = (
         raw.types.messages.DialogFilters(filters=[])
     )
-    result = CliRunner().invoke(
-        tg_signer,
-        [
-            "--session_dir",
-            str(settings.session_dir),
-            "--workdir",
-            str(settings.workdir),
-            "--session-string",
-            settings.session_string,
-            "--log-dir",
-            str(settings.log_dir),
-            "--log-file",
-            str(settings.log_dir / "cli.log"),
-            "list-folders",
-        ],
+    result = invoke_cli(
+        "--session_dir",
+        str(settings.session_dir),
+        "--workdir",
+        str(settings.workdir),
+        "--session-string",
+        settings.session_string,
+        "list-folders",
     )
     assert result.exit_code == 0, result.exception
     count = len(telegram_server.queries)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         cached = client.get("/api/v1/folders").json()
         assert cached["updated_at"] and not cached["folders"]
         assert len(telegram_server.queries) == count
@@ -1025,7 +981,7 @@ def test_console_message_actions(settings, telegram_server):
         )
     )
     target = {"chat_id": CHAT, "message_thread_id": 7}
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         path = "/api/v1/actions/"
         bad = client.post(
             path + "schedule-messages",
@@ -1059,19 +1015,10 @@ def test_console_message_actions(settings, telegram_server):
         )
 
 
-def wait_task(client, path, condition):
-    for _ in range(300):
-        task = client.get(path).json()
-        if condition(task):
-            return task
-        time.sleep(0.01)
-    pytest.fail(f"未等到任务更新: {task['status']}")
-
-
 def test_pause_release_restore_and_restart(settings, telegram_server):
     payload = {"kind": "signer", "task_name": "daily"}
     config = "/api/v1/configs/signer/daily"
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         response = client.post("/api/v1/tasks", json=payload)
         path = "/api/v1/tasks/" + response.json()["id"]
@@ -1089,7 +1036,7 @@ def test_pause_release_restore_and_restart(settings, telegram_server):
     history = TaskHistoryStore(settings.workdir)
     assert history.active()[0]["paused"]
     started = len(telegram_server.started)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         paused = next(
             t for t in client.get("/api/v1/tasks").json() if t["status"] == "paused"
         )
@@ -1107,13 +1054,7 @@ def test_pause_release_restore_and_restart(settings, telegram_server):
         assert client.post(path + "/stop").json()["status"] == "stopped"
         assert not history.active()
     assert not SESSION_LEASES._states
-    assert (
-        sum(
-            isinstance(q, raw.functions.messages.SendMessage)
-            for q in telegram_server.queries
-        )
-        == 1
-    )
+    assert len(telegram_server.calls(raw.functions.messages.SendMessage)) == 1
 
 
 def test_retry_failed_only_original_topic_after_restart(
@@ -1128,7 +1069,7 @@ def test_retry_failed_only_original_topic_after_restart(
 
     monkeypatch.setattr(core.UserSigner, "sign_a_chat", sign)
     config = "/api/v1/configs/signer/daily"
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT, CHAT)
         cfg = client.get(config).json()["payload"]
         for topic, chat in enumerate(cfg["chats"], 7):
@@ -1138,7 +1079,7 @@ def test_retry_failed_only_original_topic_after_restart(
         assert task["can_retry"] and visited == [7, 8]
         path = "/api/v1/tasks/" + task["id"]
         assert client.post(path + "/pause").status_code == 409
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         response = client.post(path + "/retry-failed")
         assert response.status_code == 202
         retried = "/api/v1/tasks/" + response.json()["id"]
@@ -1157,7 +1098,7 @@ def test_retry_failed_only_original_topic_after_restart(
 
 def test_update_config_restores_running_only(settings, telegram_server):
     path = "/api/v1/configs/signer/daily"
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT)
         task = client.post(
             "/api/v1/tasks", json={"kind": "signer", "task_name": "daily"}
@@ -1191,7 +1132,7 @@ def test_live_retry_preserves_schedule_and_worker(settings, monkeypatch):
             raise ValueError("offline failure")
 
     monkeypatch.setattr(core.UserSigner, "sign_a_chat", sign)
-    with TestClient(create_app(settings), headers=AUTH) as client:
+    with auth_client(settings) as client:
         configure(client, CHAT, 123)
         task = client.post(
             "/api/v1/tasks", json={"kind": "signer", "task_name": "daily"}
