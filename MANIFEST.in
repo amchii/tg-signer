@@ -1,0 +1,2 @@
+include docs/examples/cooldown.json
+include tests/__init__.py tests/api.py tests/conftest.py tests/telegram.py

@@ -65,7 +65,7 @@ include-package-data = true
 version = { attr = "tg_signer.__version__" }
 
 [tool.setuptools.packages.find]
-exclude = ["tests*"]
+exclude = ["tests*", "docs*"]
 
 [tool.setuptools.package-data]
 tg_signer = ["console/*.html", "console/*.css", "console/*.js", "console/*.svg"]

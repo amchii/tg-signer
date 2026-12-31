@@ -2,6 +2,23 @@
 
 ## 版本变动日志
 
+### 0.11.0
+
+从 `0.11.0b1` 升级后，主要有以下变化。
+
+- 监控和自动化设置了发送者白名单时，以频道或群组身份发言的消息不再绕过白名单。未指定发送者时，可开启 `ignore_sender_chat` 过滤这类消息（#108）
+- 监控项开启 `reply_to_message` 后，文本、模板和 AI 回复会引用原消息并保留论坛话题。发往其他对话时只发文本（#116）
+- 自动化动作可用 `trigger_type` 限定为消息、定时或启动时执行。[动态签到示例](./docs/examples/cooldown.json) 只处理指定机器人对自己的回复，提取冷却分钟数并加上固定延迟，到点后发送一次签到指令（#105）
+- 更换定时动作的发送目标后，重启任务会清除旧排期。仅修改消息内容、目标顺序或用户名大小写时保留排期。修复 `schedule_next` 在变量缺失时将默认延迟放大 60 倍的问题
+- 修复指定 `--log-dir` 时因当前目录缺少 `logs/` 而无法启动的问题。主日志默认写入指定目录，显式设置的 `--log-file` 优先
+
+从 `0.10.0` 升级时，还请留意以下变化。
+
+- Web 控制台支持中英文切换、配置示例、模拟消息、批量备份和多账户启动。可暂停和恢复持久任务，服务重启后已暂停的任务保持暂停
+- 新增签到日历、成功率统计和 CSV 导出。可只重试失败的对话，不改变下一轮计划。重试会从第一个动作开始，可能重复发送部分消息
+- 自动化状态按 Telegram 用户隔离。**多账户共用配置时，请先用原账户和原配置单独运行一次**，以保留旧版 `state.json` 的归属和已有排期
+- 控制台可发送消息、安排 Telegram 定时消息、查询成员和话题，管理大模型、代理和文件中的 API Token。Docker 镜像 `ghcr.io/amchii/tg-signer:0.11.0` 和 `latest` 均包含 YAML 支持
+
 ### 0.11.0b1
 
 - Web 控制台支持中英文切换，改进手机布局。可从示例创建签到、监控和自动化配置，预览执行时间，启动前核对账户和动作
@@ -155,6 +172,23 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.11.0
+
+Changes since `0.11.0b1` include the following.
+
+- Sender allowlists now exclude messages sent as a channel or group. Without an allowlist, enable `ignore_sender_chat` to exclude those messages (#108).
+- Enable `reply_to_message` on a monitor to link text, template and AI replies to the original message and keep its forum topic. Messages sent to a different chat omit the reply link (#116).
+- Use `trigger_type` to run an action only on messages, timers or startup. The [dynamic check-in example](./docs/examples/cooldown.json) listens for a specific bot's replies to you, adds a fixed delay to the reported cooldown, and sends one command when the timer fires (#105).
+- Restarting a task after changing its timer destinations clears the old schedule. Editing message text, reordering destinations or changing username capitalization preserves it. Fixed a bug that multiplied the fallback delay by 60 when a `schedule_next` variable was missing.
+- Fixed a startup failure when using `--log-dir` without a local `logs/` directory. The main log now follows `--log-dir` unless you specify `--log-file`.
+
+If you are upgrading from `0.10.0`, the following changes also apply.
+
+- Switch between English and Chinese, start from examples, simulate messages, back up configurations and launch tasks across accounts in the web console. Persistent tasks can be paused and resumed. Paused tasks stay paused across server restarts.
+- Explore the check-in calendar, review success rates and export CSV records. Retrying failed chats keeps the next scheduled run. A retry starts at the first action and may resend some messages.
+- Automation state is now stored per Telegram user. **If multiple accounts share a configuration, run the original configuration with the original account alone first** to associate the legacy `state.json` with that account and preserve pending runs.
+- Use the console to send and schedule Telegram messages, look up members and topics, and manage AI settings, the proxy and file-based API tokens. The Docker images `ghcr.io/amchii/tg-signer:0.11.0` and `latest` include YAML support.
 
 ### 0.11.0b1
 
