@@ -442,6 +442,24 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     )
 
 
+def test_monitor_preview_explains_mixed_chat_identifiers(console, telegram_server):
+    page = console
+    page.click('.setup-options a[href="#/configs/monitor"]')
+    page.get_by_role("button", name="关键词回复").click()
+    page.get_by_label("监听对话", exact=True).fill("-1001234567890")
+    page.get_by_label("在原对话中引用回复匹配到的消息").check()
+    page.get_by_text("其他回复选项", exact=False).click()
+    page.get_by_label("回复到其他对话（可选）").fill("@group")
+    expect(page.locator("#config-review")).to_contain_text("无法确认")
+    page.click("#preview-config")
+    view = page.get_by_role("dialog")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("无法确认")
+    view.locator(".language-switch").click()
+    expect(view.locator(".result-list")).to_contain_text("Cannot confirm")
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
+
+
 def test_cooldown_actions_follow_trigger_scope(console, telegram_server):
     page = console
     page.click('.setup-options a[href="#/configs/automation"]')

@@ -13,8 +13,10 @@ from tg_signer.automation.handlers import (
     load_plugins,
     random_pick,
     schedule_next,
+    timer_chat_ids,
 )
 from tg_signer.automation.models import AutomationContext, Event, RuleStateStore
+from tg_signer.config import HandlerConfig, RuleConfig, TimerTriggerConfig
 
 NOW = datetime(2024, 1, 1, tzinfo=timezone.utc)
 
@@ -43,6 +45,27 @@ def message_event(text, *, chat_id=1, message_id=1):
     )
 
 
+def test_timer_chat_ids_use_only_sending_actions():
+    rule = RuleConfig(
+        id="r",
+        triggers=[TimerTriggerConfig(type="timer")],
+        handlers=[
+            HandlerConfig(handler="send_text", params={"chat_id": 10}),
+            HandlerConfig(handler="reply_text", params={"reply_to_message_id": 4}),
+            HandlerConfig(handler="ai_reply", params={"chat_id": 20}),
+            HandlerConfig(handler="random_pick", params={"chat_id": 30}),
+            HandlerConfig(
+                handler="send_text", trigger_type="message", params={"chat_id": 40}
+            ),
+            HandlerConfig(
+                handler="ai_reply", params={"chat_id": 50, "store_var": "answer"}
+            ),
+            HandlerConfig(handler="random_pick", params={"chat_id": 60, "var": "pick"}),
+        ],
+    )
+    assert timer_chat_ids(rule, -100) == [10, -100, 20, 30]
+
+
 @pytest.mark.asyncio
 async def test_extract_regex_sets_var(ctx):
     event = message_event("cooldown 42", chat_id=123)
@@ -55,12 +78,27 @@ async def test_extract_regex_sets_var(ctx):
     "params, expected_seconds",
     [
         ({"delay_seconds": 30}, 30),
+        ({"from_var": "missing", "from_var_unit": "minutes", "delay_seconds": 30}, 30),
+        (
+            {
+                "from_var": "missing",
+                "from_var_minutes": True,
+                "delay_minutes": 2,
+                "offset_seconds": 15,
+            },
+            135,
+        ),
         (
             {"from_var": "cooldown", "from_var_unit": "minutes", "offset_seconds": 30},
             330,
         ),
     ],
-    ids=["fixed-delay", "minutes-from-variable-plus-offset"],
+    ids=[
+        "fixed-delay",
+        "fallback-seconds",
+        "fallback-minutes",
+        "minutes-from-variable-plus-offset",
+    ],
 )
 async def test_schedule_next_writes_state(ctx, params, expected_seconds):
     ctx.vars["cooldown"] = "5"

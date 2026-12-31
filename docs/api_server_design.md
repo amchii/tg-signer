@@ -426,7 +426,7 @@ GET  /api/v1/configs/automation/{name}/triggers
 重命名的请求体为 `{"name":"new_name"}`。目录和签到历史随之移动，已有目标不会被覆盖。
 监控和自动化预览传入 `config`、`chat_id`、`text` 及可选的 `sender`、`is_self`、
 `is_sender_chat`、`reply_to_me`、`reply_to_message_id`。设为 `is_sender_chat=true` 时模拟频道身份，忽略个人发送者和本人标记。
-监控预览的 `reply_to_message` 表示在当前目标发送回复时是否引用原消息。自动化预览仅列出适用于消息触发器的动作。
+监控预览的 `reply_to_message` 表示在当前目标发送回复时是否引用原消息。已启用引用回复、来源和目标分别使用数字 ID 和用户名时，返回 `null`，表示离线无法确定是否为同一对话。自动化预览仅列出适用于消息触发器的动作。
 预览只匹配和渲染监控模板，不创建客户端或执行处理器。
 触发统计返回用户、规则、触发器、启用状态、计数、结果、上次和下次时间，不返回持久化变量。
 

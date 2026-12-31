@@ -66,13 +66,20 @@ def preview_matches(
             raise ConfigFormatError(
                 f"请检查监控项 {index} 的提取分组和回复模板"
             ) from exc
+        target = item.forward_to_chat_id or chat_id
+        # 离线模拟只知道一个标识，不能判断 ID 和用户名是否指向同一对话。
+        mixed_ids = isinstance(target, str) != isinstance(chat_id, str)
+        if item.reply_to_message and mixed_ids:
+            reply_to_message = None
+        else:
+            reply_to_message = item.should_reply_to_message(chat)
         matches.append(
             {
                 "rule": str(index),
                 "reply": preview,
-                "reply_to_message": item.should_reply_to_message(chat),
+                "reply_to_message": reply_to_message,
                 "ai": item.requires_ai,
-                "target": item.forward_to_chat_id or chat_id,
+                "target": target,
                 "external": [target.type for target in item.external_forwards or []],
                 "server_chan": item.push_via_server_chan,
             }

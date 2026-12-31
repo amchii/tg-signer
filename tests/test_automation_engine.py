@@ -109,6 +109,56 @@ def test_handler_trigger_type_is_optional_and_validated():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old_chat, new_chat, expected_sends",
+    [
+        (-100111, -100222, 0),
+        ("@MyGroup", "@mygroup", 1),
+        (-100111, -100111, 1),
+    ],
+)
+async def test_restart_checks_timer_action_destination(
+    signer_factory, telegram_server, old_chat, new_chat, expected_sends
+):
+    async def run_tick(chat_id, text):
+        worker = signer_factory(
+            cls=UserAutomation, session_string=telegram_server.session_string
+        )
+        worker.write_config(
+            AutomationConfig(
+                rules=[
+                    RuleConfig(
+                        id="r",
+                        triggers=[TimerTriggerConfig(type="timer", id="t")],
+                        handlers=[
+                            HandlerConfig(
+                                handler="send_text",
+                                params={"chat_id": chat_id, "text": text},
+                            )
+                        ],
+                    )
+                ]
+            )
+        )
+        worker.send_message = AsyncMock()
+        stop = asyncio.Event()
+        worker.on_schedule = lambda _: stop.set()
+        await asyncio.wait_for(worker.run(1, stop_event=stop), timeout=3)
+        return worker
+
+    first = await run_tick(old_chat, "before")
+    first.state.set_trigger_next_run(
+        "r", "t", datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    first.state.save()
+    restarted = await run_tick(new_chat, "after")
+    assert restarted.send_message.await_count == expected_sends
+    if expected_sends:
+        assert restarted.send_message.await_args.args == (new_chat, "after")
+    assert restarted.state.get_trigger_next_run("r", "t") is None
+
+
+@pytest.mark.asyncio
 async def test_bot_cooldown_schedules_one_check_in_per_reply(tmp_path, monkeypatch):
     worker = make_worker(tmp_path)
     worker.send_message = AsyncMock()

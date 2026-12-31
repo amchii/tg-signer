@@ -121,12 +121,41 @@ def test_monitor_preview_uses_template_without_sending(client, telegram_server):
     as_channel = {**payload, "is_sender_chat": True}
     assert client.post(path, json=as_channel).json() == []
     match.pop("from_user_ids")
-    match["forward_to_chat_id"] = -101
+    match["forward_to_chat_id"] = "@another_group"
     assert client.post(path, json=as_channel).json()[0]["reply_to_message"] is False
     match["ignore_sender_chat"] = True
     assert client.post(path, json=as_channel).json() == []
     match["send_text_search_regex"] = "["
     assert client.post(path, json=payload).status_code == 422
+    assert not telegram_server.started
+
+
+@pytest.mark.parametrize(
+    "source, target, enabled, expected",
+    [
+        (123, "@group", True, None),
+        ("@group", 123, True, None),
+        (123, "@group", False, False),
+        (123, 123, True, True),
+        (123, 456, True, False),
+        ("@group", "@GROUP", True, True),
+    ],
+)
+def test_monitor_preview_reply_target(
+    client, telegram_server, source, target, enabled, expected
+):
+    match = {
+        "chat_id": source,
+        "rule": "all",
+        "default_send_text": "ok",
+        "reply_to_message": enabled,
+        "forward_to_chat_id": target,
+    }
+    response = client.post(
+        "/api/v1/rules/monitor/preview",
+        json={"config": {"match_cfgs": [match]}, "chat_id": source, "text": "hello"},
+    )
+    assert response.json()[0]["reply_to_message"] is expected
     assert not telegram_server.started
 
 

@@ -844,6 +844,7 @@ export default {
   ignoreSelf: "忽略自己发送的消息",
   ignoreSenderChat: "忽略以频道或群组身份发送的消息",
   replyInSource: "在原对话中引用回复匹配到的消息",
+  replyTargetUnknown: "离线预览无法确认 ID 和用户名是否指向同一对话。实际发送时仅在原对话中引用回复。",
   whatToDo: "匹配后做什么",
   aiPriority: "AI 回复优先于默认回复和模板。先在「设置 → 大模型」配置模型。",
   defaultReply: "默认回复（留空不发）",

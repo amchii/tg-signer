@@ -64,7 +64,7 @@ The message `Order 123` produces `Received 123`. You can also reference the firs
 For automatic replies, select Ignore my own messages to avoid replying to yourself.
 
 - A sender list matches only the listed users. With the list empty, select **Ignore messages sent as a channel or group** to exclude channel identities and anonymous admins. Test this with **Sent as a channel or group** in Simulate message.
-- Select **Reply to the matched message in the original chat** to link text, template and AI replies to the original message and keep its forum topic. Messages sent to another chat go out without the reply link.
+- Select **Reply to the matched message in the original chat** to link text, template and AI replies to the original message and keep its forum topic. Messages sent to another chat go out without the reply link. If one chat uses a numeric ID and the other a username, the offline preview cannot tell whether they refer to the same chat.
 - When combining message and timer triggers, choose **Run this action on** for each action. See the [dynamic check-in example](./examples/cooldown.json).
 
 ### Find a missing chat or topic

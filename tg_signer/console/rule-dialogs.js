@@ -97,6 +97,7 @@ export function simulate(api, kind, config) {
         const extra = [...item.external, item.server_chan && msg("serverChan")].filter(Boolean);
         return el("div", { className: "result-row" }, el("strong", {}, msg("matchedMonitor", item.rule, item.target)),
           el("span", {}, item.ai ? msg("aiGenerated") : item.reply || msg("noReply")),
+          item.reply_to_message === null && (item.ai || item.reply) ? hint(msg("replyTargetUnknown")) : null,
           item.reply_to_message && (item.ai || item.reply) ? hint(msg("replyInSource")) : null,
           extra.length ? hint(msg("extraDest", join(extra, msg("listSeparator")))) : null);
       }));

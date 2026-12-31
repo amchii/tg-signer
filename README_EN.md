@@ -92,6 +92,7 @@ tg-signer automation run my_auto
 
 The [automation guide (Chinese)](./docs/automation_usage.md) covers keyword replies, reminders, forwarding and custom handlers.
 The [dynamic check-in example](./docs/examples/cooldown.json) uses `trigger_type` to separate reply handling from scheduled sends. Replace both group IDs, the bot username, the Chinese cooldown patterns and the command. Start the task and check in manually once. The next check-in runs two minutes after the cooldown in the bot's reply expires.
+Changing where a timer sends messages clears the pending run when the task restarts. Check in manually once in the new group. Editing only the text or the capitalization of a username keeps the pending run.
 
 Run a monitor with `tg-signer monitor run my_monitor`. Set `reply_to_message` to `true` to reply directly to a matched message in its original chat. Both monitors and automation rules support `ignore_sender_chat` to skip messages sent as a channel or group. A nonempty sender list matches only the listed users. In the console, Simulate message tests matches without sending messages or calling AI.
 

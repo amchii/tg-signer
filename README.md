@@ -92,6 +92,7 @@ tg-signer automation run my_auto
 
 [自动化使用说明](./docs/automation_usage.md) 包含关键词回复、定时提醒、转发和自定义动作示例。
 [动态签到示例](./docs/examples/cooldown.json) 用 `trigger_type` 区分收到回复和定时到点时的动作。替换群 ID、机器人用户名和指令后，启动任务并手动签到一次。之后按机器人回复的冷却时间加 2 分钟再次签到。
+更改定时动作的发送目标后，重启任务会清除原排期。换群后请在新群手动签到一次。只改消息内容或用户名大小写会保留排期。
 
 用 `tg-signer monitor run my_monitor` 运行监控。监控项设置 `reply_to_message: true` 可在原对话中引用回复。监控和自动化都支持 `ignore_sender_chat: true`，可忽略以频道或群组身份发送的消息。指定发送者列表后，只匹配列表中的个人用户。控制台里的「模拟消息」可测试匹配，不会发送消息或调用 AI。
 

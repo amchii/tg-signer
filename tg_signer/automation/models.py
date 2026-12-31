@@ -3,11 +3,11 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional
 
 from pyrogram.types import Message
 
-from tg_signer.config import TimerTriggerParams
+from tg_signer.config import ChatId, TimerTriggerParams, normalize_chat_username
 from tg_signer.services import atomic_json_write
 
 if TYPE_CHECKING:
@@ -51,6 +51,13 @@ class AutomationContext:
             self.logger.debug(msg)
         else:
             self.logger.info(msg)
+
+
+def _chat_keys(chat_ids: Iterable[ChatId | None]) -> set[ChatId | None]:
+    return {
+        normalize_chat_username(chat) if isinstance(chat, str) else chat
+        for chat in chat_ids
+    }
 
 
 class RuleStateStore:
@@ -131,16 +138,24 @@ class RuleStateStore:
             return None
 
     def sync_schedule(
-        self, rule_id: str, trigger_id: str, params: TimerTriggerParams
+        self,
+        rule_id: str,
+        trigger_id: str,
+        params: TimerTriggerParams,
+        chat_ids: list[ChatId] | None = None,
     ) -> None:
-        """修改定时参数后重新计算。只改动作时保留 schedule_next 写入的时间。"""
+        """只在定时参数或发送目标变化时清除旧排期。"""
         state = self.get_trigger_state(rule_id, trigger_id)
-        schedule = [params.cron, params.interval_seconds, params.random_seconds]
-        if state.get("schedule") != schedule:
-            if "schedule" in state:
-                state.pop("next_run_at", None)
-            state["schedule"] = schedule
-            self._dirty = True
+        timing = [params.cron, params.interval_seconds, params.random_seconds]
+        targets = _chat_keys(chat_ids or [params.chat_id])
+        previous = state.get("schedule")
+        # 旧版只保存前三项。首次补记目标时，时间参数未变就沿用原排期。
+        if previous is not None and previous != timing:
+            if previous[:3] == timing and _chat_keys(previous[3:]) == targets:
+                return
+            state.pop("next_run_at", None)
+        state["schedule"] = [*timing, *sorted(targets, key=str)]
+        self._dirty = True
 
     def set_trigger_next_run(
         self, rule_id: str, trigger_id: str, dt: Optional[datetime]

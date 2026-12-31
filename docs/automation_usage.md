@@ -39,7 +39,8 @@ Automation 是一个“规则引擎”：
 
 多账户使用同一套规则时，变量、定时计划和触发统计按 Telegram 用户 ID 隔离。
 旧版 `state.json` 没有用户 ID，第一次成功加载时会将其关联到该用户。若有重要旧状态，升级后请先用原账户单独运行一次。
-时间参数变化后会在启动时重新计算定时计划。只修改动作时会保留 `schedule_next` 写入的下次执行时间。
+定时发送时，动作里的 `chat_id` 优先于定时触发器的默认对话。发送目标或时间参数改变后，下次启动会清除旧排期。固定周期任务重新计算时间，仅靠 `schedule_next` 排期的任务会等下一次有效触发。
+只改消息内容、用户名大小写或未被使用的默认对话会保留排期。旧版状态没有记录对话，升级后首次启动会记下当前目标。若要换群，请先用原配置启动一次，以便识别后续变化。
 
 ### 2.2 用 CLI 生成模板
 ```sh
@@ -158,7 +159,7 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 
 ### 5.2 常用内置 Handler
 
-每个动作可在 `handler` 同级设置 `trigger_type`，值为 `message`（新消息或编辑消息）、`timer`（定时到点）或 `startup`（任务启动）。省略时沿用原行为，每次触发都执行。规则命中时，按原顺序执行适用于这次触发的动作，内置动作和自定义 handler 均支持。
+每个动作可在 `handler` 同级设置 `trigger_type`，值为 `message`（新消息或编辑消息）、`timer`（定时到点）或 `startup`（任务启动）。省略时沿用原行为，每次触发都执行。写在 `params` 内不会限制执行时机。规则命中时，按原顺序执行适用于这次触发的动作，内置动作和自定义 handler 均支持。
 
 - `send_text`: 发文本
 - `reply_text`: 回复指定消息
@@ -170,6 +171,9 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 - `blacklist_filter`: 黑名单拦截
 - `forward` / `external_forward`: 转发到 Telegram 或外部
 - `store_state` / `load_state`: 持久化变量
+
+用 `schedule_next` 从消息安排定时任务时，`params.trigger_id` 要与同一规则中的定时触发器 ID 一致。重命名触发器时也要更新这里的引用。
+`from_var_unit` 只决定如何换算变量值。如果变量缺失或无法转成数字，按 `delay_seconds` 或 `delay_minutes` 本身的单位计算默认延迟，再加上偏移量。
 
 常见模板变量：
 - `{message.text}`

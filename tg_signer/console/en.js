@@ -844,6 +844,7 @@ export default {
   ignoreSelf: "Ignore my own messages",
   ignoreSenderChat: "Ignore messages sent as a channel or group",
   replyInSource: "Reply to the matched message in the original chat",
+  replyTargetUnknown: "Cannot confirm offline whether the ID and username refer to the same chat. Only replies in the original chat link to the matched message.",
   whatToDo: "What to do on a match",
   aiPriority: "AI overrides the default reply and templates. Set up a model in Settings → AI first.",
   defaultReply: "Default reply (blank for none)",

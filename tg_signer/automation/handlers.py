@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, Literal, Optional
 
 from pyrogram.types import Message
 
-from tg_signer.config import HttpCallback, UDPForward
+from tg_signer.config import ChatId, HttpCallback, RuleConfig, UDPForward
 from tg_signer.core import UserMonitor
 from tg_signer.notification.server_chan import sc_send
 
@@ -218,6 +218,23 @@ def load_plugins(handlers_dir: Path, logger: logging.Logger) -> None:
         loaded_modules,
         registered_handlers,
     )
+
+
+def timer_chat_ids(rule: RuleConfig, default_chat: ChatId | None) -> list[ChatId]:
+    """只收集定时触发时向 Telegram 发消息的内置动作目标。"""
+    targets = []
+    for action in rule.handlers_for("timer"):
+        name, params = action.handler, action.params
+        if name not in {"send_text", "reply_text", "ai_reply", "random_pick"}:
+            continue
+        if name == "ai_reply" and (params.get("store_var") or params.get("output_var")):
+            continue
+        if name == "random_pick" and params.get("var"):
+            continue
+        chat_id = params.get("chat_id") or default_chat
+        if chat_id is not None:
+            targets.append(chat_id)
+    return targets
 
 
 async def send_text(
@@ -488,7 +505,7 @@ async def schedule_next(
     from_var = params.get("from_var")
     if from_var:
         try:
-            value = float(ctx.vars.get(from_var, delay_seconds))
+            value = float(ctx.vars[from_var])
             unit = str(params.get("from_var_unit") or "").lower().strip()
             if not unit and as_bool(params.get("from_var_minutes", False)):
                 unit = "minutes"
@@ -496,7 +513,7 @@ async def schedule_next(
                 delay_seconds = value * 60
             else:
                 delay_seconds = value
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             pass
     offset_seconds = params.get("offset_seconds")
     if offset_seconds is None:

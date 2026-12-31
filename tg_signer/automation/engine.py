@@ -30,6 +30,7 @@ from .handlers import (
     list_handlers,
     load_plugins,
     register_builtin_handlers,
+    timer_chat_ids,
 )
 from .models import AutomationContext, Event, RuleStateStore
 
@@ -168,6 +169,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             rule.id,
                             self.trigger_id(rule, trigger, index),
                             trigger.params,
+                            timer_chat_ids(rule, trigger.params.chat_id),
                         )
             self.state.save()
             register_builtin_handlers()

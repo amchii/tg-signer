@@ -43,8 +43,12 @@ function monitorLabel(item) {
   if (item.ai_reply) results.push(t("aiReply") + dest);
   else if (item.send_text_search_regex || item.send_text_template) results.push(t("templatePreview") + dest);
   else if (item.default_send_text) results.push(t("replyPreview", quote(item.default_send_text)) + dest);
-  const sameChat = !item.forward_to_chat_id || String(item.forward_to_chat_id).toLowerCase() === String(item.chat_id).toLowerCase();
-  if (results.length && sameChat && item.reply_to_message) results.push(t("replyInSource"));
+  if (results.length && item.reply_to_message) {
+    const source = String(item.chat_id || "").trim().toLowerCase();
+    const target = String(item.forward_to_chat_id || source).trim().toLowerCase();
+    if (source === target) results.push(t("replyInSource"));
+    else if (source && source.startsWith("@") !== target.startsWith("@")) results.push(t("replyTargetUnknown"));
+  }
   if (item.external_forwards?.length) results.push(t("externalPreview"));
   if (item.push_via_server_chan) results.push(t("serverChanPush"));
   const source = [item.chat_id || t("pendingChat"), item.from_user_ids?.join(t("listSeparator")),

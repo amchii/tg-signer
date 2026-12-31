@@ -2,6 +2,8 @@ import json
 import logging
 from datetime import datetime, timezone
 
+import pytest
+
 from tg_signer.automation.models import RuleStateStore
 from tg_signer.config import TimerTriggerParams
 
@@ -47,3 +49,66 @@ def test_multi_account_state_keeps_legacy_owner_and_independent_timers(tmp_path)
     assert RuleStateStore.for_user(tmp_path, 101, log).get_rule_vars("r") == {
         "balance": 5
     }
+
+
+@pytest.mark.parametrize("new_chat", [-1002, "@other", None])
+def test_changing_timer_chat_discards_pending_run(tmp_path, new_chat):
+    path = tmp_path / "state.json"
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id=-1001))
+    store.set_trigger_next_run("r", "t", now)
+    store.record_run("r", "t", now, "completed")
+    store.save()
+
+    reopened = RuleStateStore(path, log)
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id=-1001))
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id=new_chat))
+    reopened.save()
+    saved = RuleStateStore(path, log)
+    assert saved.get_trigger_next_run("r", "t") is None
+    assert saved.get_trigger_state("r", "t")["count"] == 1
+
+
+def test_legacy_schedule_retains_pending_run_until_chat_changes(tmp_path):
+    path = tmp_path / "state.json"
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.get_trigger_state("r", "t")["schedule"] = [None, None, 0]
+    store.set_trigger_next_run("r", "t", now)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@first"))
+    store.save()
+
+    reopened = RuleStateStore(path, log)
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id="@second"))
+    assert reopened.get_trigger_next_run("r", "t") is None
+
+
+def test_timer_username_case_preserves_pending_run(tmp_path):
+    store = RuleStateStore(tmp_path / "state.json", logging.getLogger("test"))
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@MyGroup"))
+    store.set_trigger_next_run("r", "t", now)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@mygroup"))
+    assert store.get_trigger_next_run("r", "t") == now
+
+
+def test_timer_compares_effective_targets_across_restarts(tmp_path):
+    path = tmp_path / "state.json"
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id=1), [10, "@Group"])
+    store.set_trigger_next_run("r", "t", now)
+    store.save()
+
+    reopened = RuleStateStore(path, log)
+    params = TimerTriggerParams(chat_id=2)
+    reopened.sync_schedule("r", "t", params, ["@group", 10])
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", params, ["@group", 20])
+    assert reopened.get_trigger_next_run("r", "t") is None
