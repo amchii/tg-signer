@@ -97,6 +97,7 @@ def test_monitor_preview_uses_template_without_sending(client, telegram_server):
         "chat_id": "@group",
         "from_user_ids": ["@neo"],
         "always_ignore_me": True,
+        "reply_to_message": True,
         "rule": "contains",
         "rule_value": "code",
         "send_text_search_regex": r"Code (\d+)",
@@ -114,8 +115,16 @@ def test_monitor_preview_uses_template_without_sending(client, telegram_server):
     }
     result = client.post(path, json=payload)
     assert result.json()[0]["reply"] == "收到 1234"
+    assert result.json()[0]["reply_to_message"] is True
     assert "secret" not in result.text
     assert client.post(path, json={**payload, "is_self": True}).json() == []
+    as_channel = {**payload, "is_sender_chat": True}
+    assert client.post(path, json=as_channel).json() == []
+    match.pop("from_user_ids")
+    match["forward_to_chat_id"] = -101
+    assert client.post(path, json=as_channel).json()[0]["reply_to_message"] is False
+    match["ignore_sender_chat"] = True
+    assert client.post(path, json=as_channel).json() == []
     match["send_text_search_regex"] = "["
     assert client.post(path, json=payload).status_code == 422
     assert not telegram_server.started
@@ -128,7 +137,11 @@ def test_automation_preview_and_trigger_summary(client, api_settings, telegram_s
             {"type": "message", "params": {"chat_id": -100, "reply_to_me": True}}
         ],
         "filters": {"text_rule": "regex", "text_value": "ok$"},
-        "handlers": [{"handler": "custom", "params": {"token": "sensitive"}}],
+        "handlers": [
+            {"handler": "custom", "params": {"token": "sensitive"}},
+            {"handler": "send_text", "trigger_type": "timer"},
+            {"handler": "extract_regex", "trigger_type": "message"},
+        ],
     }
     data = {"rules": [rule, {**rule, "id": "disabled", "enabled": False}]}
     path = "/api/v1/rules/automation/preview"
@@ -139,7 +152,7 @@ def test_automation_preview_and_trigger_summary(client, api_settings, telegram_s
         "text": "hello OK",
     }
     assert client.post(path, json=payload).json() == [
-        {"rule": "test", "trigger": "test:0", "handlers": ["custom"]}
+        {"rule": "test", "trigger": "test:0", "handlers": ["custom", "extract_regex"]}
     ]
     assert client.post(path, json={**payload, "reply_to_me": False}).json() == []
     assert not telegram_server.started

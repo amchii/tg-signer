@@ -243,6 +243,7 @@ class RulePreviewRequest(ApiModel):
     text: str
     sender: int | str | None = None
     is_self: bool = False
+    is_sender_chat: bool = False
     reply_to_me: bool = False
     reply_to_message_id: int | None = None
 

@@ -20,6 +20,7 @@ def preview_matches(
     text: str,
     sender: int | str | None,
     is_self: bool,
+    is_sender_chat: bool = False,
     reply_to_me: bool,
     reply_to_message_id: int | None,
 ) -> list[dict]:
@@ -39,14 +40,19 @@ def preview_matches(
             id=reply_to_message_id or 0, from_user=User(id=0, is_self=reply_to_me)
         )
     message = Message(
-        id=1, chat=chat, text=text, from_user=user, reply_to_message=reply
+        id=1,
+        chat=chat,
+        text=text,
+        from_user=None if is_sender_chat else user,
+        sender_chat=Chat(id=0, type=ChatType.CHANNEL) if is_sender_chat else None,
+        reply_to_message=reply,
     )
     if isinstance(config, AutomationConfig):
         return [
             {
                 "rule": rule.id,
                 "trigger": trigger,
-                "handlers": [h.handler for h in rule.handlers],
+                "handlers": [h.handler for h in rule.handlers_for("message")],
             }
             for rule, trigger in UserAutomation.matching_triggers(config, message)
         ]
@@ -64,6 +70,7 @@ def preview_matches(
             {
                 "rule": str(index),
                 "reply": preview,
+                "reply_to_message": item.should_reply_to_message(chat),
                 "ai": item.requires_ai,
                 "target": item.forward_to_chat_id or chat_id,
                 "external": [target.type for target in item.external_forwards or []],

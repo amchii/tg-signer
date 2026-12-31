@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -396,6 +397,8 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     page.click('.setup-options a[href="#/configs/monitor"]')
     page.get_by_role("button", name="关键词回复").click()
     page.get_by_label("监听对话", exact=True).fill("@example")
+    page.get_by_label("忽略以频道或群组身份发送的消息").check()
+    page.get_by_label("在原对话中引用回复匹配到的消息").check()
     review = page.locator("#config-review")
     expect(review).to_contain_text("营业时间")
     page.click("#preview-config")
@@ -403,6 +406,11 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     expect(view.get_by_label("消息文本")).to_have_value("营业时间")
     view.get_by_text("测试匹配").click()
     expect(view.locator(".result-list")).to_contain_text("每天 9:00 到 18:00")
+    expect(view.locator(".result-list")).to_contain_text("引用回复")
+    view.get_by_label("以频道或群组身份发送", exact=True).check()
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("没有命中")
+    view.get_by_label("以频道或群组身份发送", exact=True).uncheck()
     view.get_by_label("消息文本").fill("你好")
     view.get_by_text("测试匹配").click()
     expect(view.locator(".result-list")).to_contain_text("没有命中")
@@ -432,6 +440,38 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     assert not telegram_server.calls(
         raw.functions.messages.SendMessage, raw.functions.messages.ForwardMessages
     )
+
+
+def test_cooldown_actions_follow_trigger_scope(console, telegram_server):
+    page = console
+    page.click('.setup-options a[href="#/configs/automation"]')
+    page.fill("#config-name", "cooldown")
+    page.click("#json-mode")
+    example = Path(__file__).parents[1] / "docs/examples/cooldown.json"
+    page.fill("#config-editor", example.read_text(encoding="utf-8"))
+    page.click("#form-mode")
+    scope = page.get_by_label("何时执行此动作")
+    expect(scope).to_have_count(3)
+    expect(scope.last).to_have_value("timer")
+    expect(page.get_by_label("变量的时间单位")).to_have_value("minutes")
+    page.get_by_label("额外偏移（分钟）").fill("3")
+    scope.last.select_option("message")
+    scope.last.select_option("timer")
+    save_config(page)
+    page.click("#preview-config")
+    view = page.get_by_role("dialog")
+    view.get_by_label("消息文本").fill("请在 5 分钟后再签到")
+    view.get_by_text("测试匹配").click()
+    expect(view.locator(".result-list")).to_contain_text("正则提取 → 安排下次触发")
+    expect(view.locator(".result-list")).not_to_contain_text("发送文本")
+    view.locator(".dialog-close").click()
+    page.click("#json-mode")
+    handlers = json.loads(page.locator("#config-editor").input_value())["rules"][0][
+        "handlers"
+    ]
+    assert handlers[1]["params"]["offset_minutes"] == 3
+    assert handlers[2]["trigger_type"] == "timer"
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
 def test_timer_example_and_custom_interval(console):

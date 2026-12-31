@@ -1,6 +1,8 @@
 import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -74,6 +76,95 @@ def test_match_message_trigger_and_user(tmp_path):
 
     trigger = MessageTriggerConfig(type="message", params={"from_user_ids": ["me"]})
     assert not worker._match_message_trigger(trigger, msg)
+
+
+@pytest.mark.parametrize(
+    "params", [{"from_user_ids": [2]}, {"ignore_sender_chat": True}]
+)
+def test_sender_chat_filter_applies_to_triggers_and_filters(params):
+    msg = Message(id=1, chat=Chat(id=1), sender_chat=Chat(id=-100002))
+    trigger = MessageTriggerConfig(type="message", params=params)
+    assert not UserAutomation._match_message_trigger(trigger, msg)
+    assert not UserAutomation._match_filter(FilterConfig(**params), msg)
+    assert UserAutomation._match_message_trigger(
+        MessageTriggerConfig(type="message"), msg
+    )
+    assert UserAutomation._match_filter(FilterConfig(), msg)
+
+
+def test_handler_trigger_type_is_optional_and_validated():
+    rule = RuleConfig(
+        id="r",
+        triggers=[],
+        handlers=[
+            HandlerConfig(handler="first"),
+            HandlerConfig(handler="only_on_start", trigger_type="startup"),
+            HandlerConfig(handler="last"),
+        ],
+    )
+    assert rule.handlers_for("startup") == rule.handlers
+    assert [h.handler for h in rule.handlers_for("message")] == ["first", "last"]
+    with pytest.raises(ValidationError):
+        HandlerConfig.model_validate({"handler": "send_text", "trigger_type": "tmer"})
+
+
+@pytest.mark.asyncio
+async def test_bot_cooldown_schedules_one_check_in_per_reply(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path)
+    worker.send_message = AsyncMock()
+    register_builtin_handlers()
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr("tg_signer.automation.engine.get_now", lambda: now)
+    example = Path(__file__).parents[1] / "docs/examples/cooldown.json"
+    worker.config = AutomationConfig.model_validate_json(example.read_bytes())
+    group = Chat(id=-1001234567890)
+    original = Message(id=9, from_user=User(id=4, is_self=True))
+    reply = Message(
+        id=10,
+        chat=group,
+        from_user=User(id=2, username="other_bot"),
+        text="5 分钟后再签到",
+        reply_to_message=original,
+    )
+    await worker.on_message(None, reply)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") is None
+    original.from_user = User(id=3, is_self=False)
+    reply.from_user = User(id=2, username="example_bot")
+    await worker.on_message(None, reply)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") is None
+    original.from_user = User(id=4, is_self=True)
+    await worker.on_message(None, reply)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") == now + timedelta(
+        minutes=7
+    )
+    reply.text = "8分钟后再签到"
+    await worker.on_edited_message(None, reply)
+    now += timedelta(minutes=10)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") == now
+    worker.send_message.assert_not_awaited()
+
+    # 只运行一轮定时检查，验证不会拿持久化的旧变量自行续期。
+    tick = asyncio.Event()
+    worker.on_schedule = lambda _: tick.set()
+    task = asyncio.create_task(worker.timer_loop())
+    try:
+        await asyncio.wait_for(tick.wait(), timeout=1)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    worker.send_message.assert_awaited_once()
+    assert worker.send_message.await_args.args == (group.id, "/checkin")
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") is None
+    reply.text = "签到成功"
+    await worker.on_message(None, reply)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") is None
+    reply.text = "3分钟后再签到"
+    await worker.on_message(None, reply)
+    assert worker.state.get_trigger_next_run("cooldown", "checkin") == now + timedelta(
+        minutes=5
+    )
+    worker.send_message.assert_awaited_once()
 
 
 def test_match_chat_ids_and_username(tmp_path):

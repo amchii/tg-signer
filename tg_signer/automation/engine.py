@@ -20,6 +20,7 @@ from tg_signer.config import (
     RuleConfig,
     TimerTriggerConfig,
     TriggerConfig,
+    match_sender,
 )
 from tg_signer.core import BaseUserWorker, get_now
 
@@ -408,9 +409,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 message, trigger_params.chat_id, trigger_params.chat_ids
             ):
                 return False
-        if trigger_params.from_user_ids:
-            if not cls._match_user(message, trigger_params.from_user_ids):
-                return False
+        if not match_sender(
+            message, trigger_params.from_user_ids, trigger_params.ignore_sender_chat
+        ):
+            return False
         if trigger_params.reply_to_me:
             if not message.reply_to_message:
                 return False
@@ -430,9 +432,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         if filter_cfg.chat_id or filter_cfg.chat_ids:
             if not cls._match_chat(message, filter_cfg.chat_id, filter_cfg.chat_ids):
                 return False
-        if filter_cfg.from_user_ids:
-            if not cls._match_user(message, filter_cfg.from_user_ids):
-                return False
+        if not match_sender(
+            message, filter_cfg.from_user_ids, filter_cfg.ignore_sender_chat
+        ):
+            return False
         text = message.text or message.caption or ""
         rule = filter_cfg.text_rule
         value = filter_cfg.text_value or ""
@@ -452,33 +455,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             flags = 0 if not filter_cfg.ignore_case else re.IGNORECASE
             return re.search(value, text, flags=flags) is not None
         return False
-
-    @classmethod
-    def _match_user(
-        cls, message: Message, from_user_ids: Iterable[Union[int, str]]
-    ) -> bool:
-        if not message.from_user:
-            return True
-        normalized = {
-            cls._normalize_user_id(item) for item in from_user_ids if item is not None
-        }
-        user_id = message.from_user.id
-        username = message.from_user.username
-        if user_id in normalized:
-            return True
-        if username and username.lower().strip("@") in normalized:
-            return True
-        if "me" in normalized and message.from_user.is_self:
-            return True
-        return False
-
-    @staticmethod
-    def _normalize_user_id(value: Union[int, str]) -> Union[int, str]:
-        if isinstance(value, str):
-            if value in {"me", "self"}:
-                return "me"
-            return value.lower().strip("@")
-        return value
 
     @staticmethod
     def _match_chat(
@@ -517,7 +493,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             workdir=self.workdir,
         )
         outcome = "completed"
-        for handler_cfg in rule.handlers:
+        for handler_cfg in rule.handlers_for(event.type):
             handler = get_handler(handler_cfg.handler)
             if not handler:
                 outcome = "failed"

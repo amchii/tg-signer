@@ -406,6 +406,44 @@ class HttpCallback(BaseModel):
     method: Literal["post"] = "post"
 
 
+def _user_set(ids: list[ChatId] | None) -> set[ChatId]:
+    return {
+        "me"
+        if u in ("me", "self")
+        else normalize_chat_username(u)
+        if isinstance(u, str)
+        else u
+        for u in ids or []
+    }
+
+
+def match_sender(
+    message: Message, from_user_ids: list[ChatId] | None, ignore_sender_chat: bool
+) -> bool:
+    # 以频道或群组身份发言时，无法核实背后的个人用户。
+    if message.sender_chat:
+        return not ignore_sender_chat and not from_user_ids
+    if not from_user_ids:
+        return True
+    user = message.from_user
+    if not user:
+        return False
+    allowed = _user_set(from_user_ids)
+    return bool(
+        user.id in allowed
+        or (user.username and normalize_chat_username(user.username) in allowed)
+        or ("me" in allowed and user.is_self)
+    )
+
+
+def _matches_chat(chat_id: ChatId, chat: Chat) -> bool:
+    if isinstance(chat_id, int):
+        return chat_id == chat.id
+    if not chat.username:
+        return False
+    return normalize_chat_username(chat_id) == normalize_chat_username(chat.username)
+
+
 class MatchConfig(BaseJSONConfig):
     chat_id: ChatId  # 聊天id或username
     rule: MatchRuleT = "exact"  # 匹配规则
@@ -414,6 +452,8 @@ class MatchConfig(BaseJSONConfig):
         None  # 发送者id或username，为空时，匹配所有人
     )
     always_ignore_me: bool = False  # 总是忽略自己发送的消息
+    ignore_sender_chat: bool = False  # 忽略以频道或群组身份发送的消息
+    reply_to_message: bool = False  # 在原对话中引用匹配到的消息
     default_send_text: Optional[str] = None  # 默认发送内容
     ai_reply: bool = False  # 是否使用AI回复
     ai_prompt: Optional[str] = None
@@ -449,32 +489,12 @@ class MatchConfig(BaseJSONConfig):
 
     @property
     def from_user_set(self):
-        return {
-            (
-                "me"
-                if u in ["me", "self"]
-                else normalize_chat_username(u)
-                if isinstance(u, str)
-                else u
-            )
-            for u in self.from_user_ids
-        }
+        return _user_set(self.from_user_ids)
 
     def match_user(self, message: "Message"):
-        if not message.from_user:
-            return True
-        if self.always_ignore_me and message.from_user.is_self:
+        if self.always_ignore_me and message.from_user and message.from_user.is_self:
             return False
-        if not self.from_user_ids:
-            return True
-        return (
-            message.from_user.id in self.from_user_set
-            or (
-                message.from_user.username
-                and message.from_user.username.lower() in self.from_user_set
-            )
-            or ("me" in self.from_user_set and message.from_user.is_self)
-        )
+        return match_sender(message, self.from_user_ids, self.ignore_sender_chat)
 
     def match_text(self, text: str) -> bool:
         """
@@ -497,12 +517,12 @@ class MatchConfig(BaseJSONConfig):
         return False
 
     def match_chat(self, chat: "Chat"):
-        if isinstance(self.chat_id, int):
-            return self.chat_id == chat.id
-        if not chat.username:
-            return False
-        return normalize_chat_username(self.chat_id) == normalize_chat_username(
-            chat.username
+        return _matches_chat(self.chat_id, chat)
+
+    def should_reply_to_message(self, chat: Chat) -> bool:
+        return self.reply_to_message and (
+            self.forward_to_chat_id is None
+            or _matches_chat(self.forward_to_chat_id, chat)
         )
 
     def match(self, message: "Message"):
@@ -576,6 +596,7 @@ class MessageTriggerParams(BaseModel):
     chat_id: Optional[Union[int, str]] = None
     chat_ids: Optional[List[Union[int, str]]] = None
     from_user_ids: Optional[List[Union[int, str]]] = None
+    ignore_sender_chat: bool = False
     reply_to_me: bool = False
     reply_to_message_id: Optional[int] = None
     ignore_case: bool = True
@@ -627,6 +648,7 @@ class FilterConfig(BaseModel):
     chat_id: Optional[Union[int, str]] = None
     chat_ids: Optional[List[Union[int, str]]] = None
     from_user_ids: Optional[List[Union[int, str]]] = None
+    ignore_sender_chat: bool = False
     text_rule: TextRuleT = "all"
     text_value: Optional[str] = None
     ignore_case: bool = True
@@ -634,6 +656,7 @@ class FilterConfig(BaseModel):
 
 class HandlerConfig(BaseModel):
     handler: str
+    trigger_type: Literal["message", "timer", "startup"] | None = None
     params: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -644,6 +667,11 @@ class RuleConfig(BaseModel):
     filters: Optional[FilterConfig] = None
     handlers: List[HandlerConfig]
     vars: Dict[str, Any] = Field(default_factory=dict)
+
+    def handlers_for(self, event_type: str) -> list[HandlerConfig]:
+        # 编辑消息和新消息由同一种 message 触发器处理。
+        trigger_type = "message" if event_type == "edited_message" else event_type
+        return [h for h in self.handlers if h.trigger_type in (None, trigger_type)]
 
 
 class AutomationConfig(BaseJSONConfig):

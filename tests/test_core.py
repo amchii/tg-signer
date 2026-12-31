@@ -46,6 +46,14 @@ def test_signer_cli_configures_prompts_per_action(signer_factory, monkeypatch):
     assert actions[2].prompt == "忽略编号"
 
 
+def test_monitor_cli_configures_sender_chat_and_reply(signer_factory, monkeypatch):
+    answers = iter(["123", "all", "", "y", "y", "ok", "", "", "", "", "y", "", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    item = signer_factory(cls=core.UserMonitor).ask_one()
+    assert item.ignore_sender_chat and item.reply_to_message
+    assert item.always_ignore_me and item.default_send_text == "ok"
+
+
 class TestBaseUserWorker:
     def test_initializes_defaults(self, signer_factory):
         worker = signer_factory(cls=BaseUserWorker, task_name=None)

@@ -187,3 +187,15 @@ def test_match_all_rule_accepts_message_without_sender():
     message = make_message(chat_id=123, text=None, from_user=None)
 
     assert config.match(message) is True
+
+
+def test_monitor_sender_chat_and_user_allowlist():
+    message = make_message()
+    allowed = MatchConfig(chat_id=123, rule="all", from_user_ids=[456])
+    assert not allowed.match(message)
+    message.sender_chat = Chat(id=-100456, type=ChatType.CHANNEL)
+    assert not allowed.match(message)
+    assert MatchConfig(chat_id=123, rule="all").match(message)
+    personal = MatchConfig(chat_id=123, rule="all", ignore_sender_chat=True)
+    assert not personal.match(message)
+    assert personal.match(make_message(from_user={"id": 456}))

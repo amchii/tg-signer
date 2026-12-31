@@ -503,6 +503,7 @@ async def test_raw_updates_reach_worker_handlers(
                     rule="contains",
                     rule_value="hello",
                     default_send_text="reply",
+                    reply_to_message=True,
                 )
             ]
         )
@@ -577,6 +578,10 @@ async def test_raw_updates_reach_worker_handlers(
             q.message == "reply"
             for q in telegram_server.calls(raw.functions.messages.SendMessage)
         )
+        if worker_cls is UserMonitor:
+            (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
+            assert sent.reply_to.reply_to_msg_id == message.id
+            assert sent.reply_to.top_msg_id == 7
         if worker_cls is UserAutomation:
             assert any(
                 isinstance(query, raw.functions.messages.ForwardMessages)
@@ -584,3 +589,73 @@ async def test_raw_updates_reach_worker_handlers(
                 for query in telegram_server.queries
             )
     assert not worker.app.dispatcher.handler_worker_tasks
+
+
+@pytest.mark.asyncio
+async def test_monitor_filters_sender_chat_before_ai_and_external_forward(
+    signer_factory,
+):
+    worker = signer_factory(cls=UserMonitor)
+    worker.config = MonitorConfig(
+        match_cfgs=[
+            MatchConfig(
+                chat_id=123,
+                rule="all",
+                ignore_sender_chat=True,
+                ai_reply=True,
+                ai_prompt="test",
+                reply_to_message=True,
+            )
+        ]
+    )
+    ai = Mock(get_reply=AsyncMock(return_value="ok"))
+    worker.get_ai_tools = Mock(return_value=ai)
+    worker.forward_to_external = AsyncMock()
+    worker.send_message = AsyncMock()
+    group = Chat(id=123)
+    channel = Message(id=10, chat=group, text="hello", sender_chat=Chat(id=-100456))
+    await worker.on_message(None, channel)
+    worker.forward_to_external.assert_not_awaited()
+    ai.get_reply.assert_not_awaited()
+    worker.send_message.assert_not_awaited()
+
+    personal = Message(id=11, chat=group, text="hello", from_user=User(id=2))
+    await worker.on_message(None, personal)
+    ai.get_reply.assert_awaited_once_with("test", "hello")
+    call = worker.send_message.await_args
+    assert call.args == (123, "ok")
+    assert call.kwargs["reply_parameters"].message_id == 11
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options, target, quoted",
+    [
+        ({}, 123, False),
+        ({"reply_to_message": True, "forward_to_chat_id": 456}, 456, False),
+        ({"reply_to_message": True, "forward_to_chat_id": "@HERE"}, "@HERE", True),
+    ],
+)
+async def test_monitor_replies_only_in_source_chat(
+    signer_factory, options, target, quoted
+):
+    worker = signer_factory(cls=UserMonitor)
+    worker.config = MonitorConfig(
+        match_cfgs=[
+            MatchConfig(
+                chat_id=123, rule="all", send_text_template="{text}!", **options
+            )
+        ]
+    )
+    worker.send_message = AsyncMock()
+    message = Message(
+        id=10, chat=Chat(id=123, username="here"), text="hello", message_thread_id=7
+    )
+    await worker.on_message(None, message)
+    call = worker.send_message.await_args
+    assert call.args == (target, "hello!")
+    if quoted:
+        assert call.kwargs["reply_parameters"].message_id == message.id
+        assert call.kwargs["message_thread_id"] == 7
+    else:
+        assert call.kwargs == {"delete_after": None}

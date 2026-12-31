@@ -1,0 +1,46 @@
+{
+  "rules": [
+    {
+      "id": "cooldown",
+      "triggers": [
+        {
+          "type": "message",
+          "params": {
+            "chat_id": -1001234567890,
+            "from_user_ids": ["@example_bot"],
+            "ignore_sender_chat": true,
+            "reply_to_me": true
+          }
+        },
+        {
+          "id": "checkin",
+          "type": "timer",
+          "params": {"chat_id": -1001234567890}
+        }
+      ],
+      "filters": {"text_rule": "regex", "text_value": "(\\d+)\\s*分钟后"},
+      "handlers": [
+        {
+          "handler": "extract_regex",
+          "trigger_type": "message",
+          "params": {"pattern": "(\\d+)\\s*分钟后", "var": "x"}
+        },
+        {
+          "handler": "schedule_next",
+          "trigger_type": "message",
+          "params": {
+            "trigger_id": "checkin",
+            "from_var": "x",
+            "from_var_unit": "minutes",
+            "offset_minutes": 2
+          }
+        },
+        {
+          "handler": "send_text",
+          "trigger_type": "timer",
+          "params": {"text": "/checkin"}
+        }
+      ]
+    }
+  ]
+}

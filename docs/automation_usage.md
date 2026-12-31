@@ -111,12 +111,16 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
     "chat_id": -100123456,
     "chat_ids": ["@my_group", -100123456],
     "from_user_ids": [12345678, "@neo", "me"],
+    "ignore_sender_chat": false,
     "reply_to_me": false,
     "reply_to_message_id": 100,
     "ignore_case": true
   }
 }
 ```
+
+指定非空的 `from_user_ids` 后只匹配列表中的个人用户。以频道或群组身份发言时，无法核实发送者的个人身份，不会命中该列表。
+未限定发送者时，默认接受这类消息。设为 `ignore_sender_chat: true` 可排除它们，包括匿名群管理员的发言。这个选项也可写在规则的 `filters` 或传统监控的 `match_cfgs` 项中。
 
 ### 4.2 timer 触发
 ```json
@@ -153,6 +157,9 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 - `ignore_case`
 
 ### 5.2 常用内置 Handler
+
+每个动作可在 `handler` 同级设置 `trigger_type`，值为 `message`（新消息或编辑消息）、`timer`（定时到点）或 `startup`（任务启动）。省略时沿用原行为，每次触发都执行。规则命中时，按原顺序执行适用于这次触发的动作，内置动作和自定义 handler 均支持。
+
 - `send_text`: 发文本
 - `reply_text`: 回复指定消息
 - `extract_regex`: 从文本提取变量
@@ -188,34 +195,19 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 ```
 
 ### 6.2 冷却时间 X + Y（分钟）
-目标：从消息提取 `X`（分钟），再加固定偏移 `Y`。
 
-```json
-{
-  "rules": [
-    {
-      "id": "cooldown_rule",
-      "enabled": true,
-      "triggers": [
-        {"id": "cooldown_timer", "type": "timer", "params": {}},
-        {"type": "message", "params": {"chat_id": -100123456}}
-      ],
-      "handlers": [
-        {"handler": "extract_regex", "params": {"pattern": "(\\d+)分钟", "var": "x"}},
-        {
-          "handler": "schedule_next",
-          "params": {
-            "from_var": "x",
-            "from_var_unit": "minutes",
-            "offset_seconds": 30,
-            "trigger_id": "cooldown_timer"
-          }
-        }
-      ]
-    }
-  ]
-}
-```
+打开[完整的动态签到配置](./examples/cooldown.json)，在「配置 → 自动化」导入，或复制到新任务的 `.signer/automations/cooldown/config.json`。
+
+**请使用支持 `trigger_type` 的版本。** `0.11.0b1` 会拒绝示例中的 `ignore_sender_chat`。请勿删除该字段来绕过校验，旧版会忽略动作的触发条件，可能在收到消息时立即发送签到指令。
+
+1. 把两处 `chat_id` 都换成目标群 ID，`@example_bot` 换成机器人用户名，`/checkin` 换成实际指令。调整 `offset_minutes` 设置额外等待时间 Y，示例为 2 分钟。
+2. 在「模拟消息」中以该机器人的身份输入「签到成功，5 分钟后才能再次签到」，勾选「回复我的消息」。应只看到「正则提取 → 安排下次触发」。取消勾选后应不再命中。
+3. 保存并启动任务，在群里用当前账户**手动发送第一次签到指令**。机器人必须使用 Telegram 的回复功能回复你的消息。示例只处理指定机器人对你的回复，其他人的签到不会改变计划。
+4. 消息动作提取 X 并设置 `checkin` 定时器。上例会在收到回复的 7 分钟后发送一次 `/checkin`。下一条有效回复会重新确定时间。若没有新的冷却提示，任务会继续监听，不会按旧值反复发送。
+
+在表单中，「何时执行此动作」对应 `trigger_type`。提取和排期选择「收到或编辑消息」，发送指令选择「定时」。定时器的执行周期选择「由动作安排」，无需配置固定间隔。适配不同的回复格式时，同时修改消息过滤条件和提取正则，避免无关消息沿用上次的变量值。
+
+需要在收到提示时引用原消息，可额外添加 `{"handler":"reply_text","trigger_type":"message","params":{"text":"已记录，冷却时间为 {x} 分钟"}}`，放在提取动作之后。该动作会立即回复机器人，请按需启用。
 
 ### 6.3 AI 最近消息 + 黑名单拦截
 ```json

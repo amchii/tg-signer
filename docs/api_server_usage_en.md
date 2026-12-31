@@ -63,6 +63,10 @@ To reply with a reference number, match messages containing `Order`, set the ext
 The message `Order 123` produces `Received 123`. You can also reference the first capture group as `{group1}` or `{extracted}`.
 For automatic replies, select Ignore my own messages to avoid replying to yourself.
 
+- A sender list matches only the listed users. With the list empty, select **Ignore messages sent as a channel or group** to exclude channel identities and anonymous admins. Test this with **Sent as a channel or group** in Simulate message.
+- Select **Reply to the matched message in the original chat** to link text, template and AI replies to the original message and keep its forum topic. Messages sent to another chat go out without the reply link.
+- When combining message and timer triggers, choose **Run this action on** for each action. See the [dynamic check-in example](./examples/cooldown.json).
+
 ### Find a missing chat or topic
 
 1. Search by name, username or ID. The chat picker uses the cache when available. With no cache, it fetches up to 50 recent chats. Click Refresh chats to update the list.

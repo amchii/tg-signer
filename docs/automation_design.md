@@ -190,7 +190,8 @@ sequenceDiagram
 执行器 `_run_rule` 特性：
 
 - 规则变量初始化：`ctx.vars = rule.vars + state.vars`（后者覆盖前者）。
-- handler 串行执行；任一异常会中断当前规则链。
+- `RuleConfig.handlers_for` 按动作的 `trigger_type` 筛选，未指定时适用于所有触发方式。`edited_message` 与 `message` 共用消息动作，控制台模拟也使用同一筛选逻辑。
+- 命中的 handler 按配置顺序串行执行，任一异常会中断当前规则链。
 - 链执行结束后统一回写 `ctx.vars` 到状态存储。
 
 ## 6. 模板与变量机制

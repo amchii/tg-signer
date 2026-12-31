@@ -58,6 +58,10 @@ export function simulate(api, kind, config) {
   const sender = el("input", { value: from || "", placeholder: msg("idOrUser") });
   const replyId = el("input", { type: "number", min: 1, value: first.reply_to_message_id });
   const self = el("input", { type: "checkbox" });
+  const senderChat = el("input", { type: "checkbox" });
+  senderChat.onchange = () => {
+    sender.disabled = self.disabled = senderChat.checked;
+  };
   const reply = el("input", { type: "checkbox" });
   const content = el("textarea", { required: true, rows: 3, autofocus: true });
   self.checked = from === "me" || from === "self";
@@ -70,7 +74,8 @@ export function simulate(api, kind, config) {
   const form = el("form", { className: "rule-stack" },
     el("div", { className: "field-row" }, field(msg("sourceChat"), chat), field(msg("optionalSender"), sender)),
     field(msg("messageText"), content),
-    row(check(msg("fromMe"), self), kind === "automation" ? check(msg("replyToMine"), reply) : null),
+    row(check(msg("fromMe"), self), check(msg("sentAsChat"), senderChat),
+      kind === "automation" ? check(msg("replyToMine"), reply) : null),
     kind === "automation" ? field(msg("optionalReply"), replyId) : null,
     button);
   const view = dialog(msg("simulate"), hint(msg("simulationHelp")), form, list);
@@ -78,8 +83,9 @@ export function simulate(api, kind, config) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     const body = {
-      config, chat_id: chat.value, sender: sender.value.trim() || null, text: content.value,
-      is_self: self.checked, reply_to_me: reply.checked, reply_to_message_id: Number(replyId.value) || null,
+      config, chat_id: chat.value, sender: senderChat.checked ? null : sender.value.trim() || null, text: content.value,
+      is_self: !senderChat.checked && self.checked, is_sender_chat: senderChat.checked,
+      reply_to_me: reply.checked, reply_to_message_id: Number(replyId.value) || null,
     };
     button.disabled = true;
     try {
@@ -91,6 +97,7 @@ export function simulate(api, kind, config) {
         const extra = [...item.external, item.server_chan && msg("serverChan")].filter(Boolean);
         return el("div", { className: "result-row" }, el("strong", {}, msg("matchedMonitor", item.rule, item.target)),
           el("span", {}, item.ai ? msg("aiGenerated") : item.reply || msg("noReply")),
+          item.reply_to_message && (item.ai || item.reply) ? hint(msg("replyInSource")) : null,
           extra.length ? hint(msg("extraDest", join(extra, msg("listSeparator")))) : null);
       }));
       if (!data.length) setText(list, msg("notMatched"));

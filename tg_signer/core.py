@@ -46,6 +46,7 @@ from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    ReplyParameters,
     User,
 )
 
@@ -2186,6 +2187,9 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
             or None
         )
         always_ignore_me = input_("总是忽略自己发送的消息（y/N）: ").lower() == "y"
+        ignore_sender_chat = (
+            input_("忽略以频道或群组身份发送的消息（y/N）: ").lower() == "y"
+        )
         if from_user_ids:
             from_user_ids = [
                 i if i.startswith("@") else int(i) for i in from_user_ids.split(",")
@@ -2215,6 +2219,7 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                 or None
             )
 
+        reply_to_message = False
         if (
             default_send_text
             or ai_reply
@@ -2237,6 +2242,9 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                     forward_to_chat_id = int(forward_to_chat_id)
             else:
                 forward_to_chat_id = None
+            reply_to_message = (
+                input_("在原对话中引用回复匹配到的消息（y/N）: ").lower() == "y"
+            )
         else:
             delete_after = None
             forward_to_chat_id = None
@@ -2284,6 +2292,8 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                 "rule_value": rule_value,
                 "from_user_ids": from_user_ids,
                 "always_ignore_me": always_ignore_me,
+                "ignore_sender_chat": ignore_sender_chat,
+                "reply_to_message": reply_to_message,
                 "default_send_text": default_send_text,
                 "ai_reply": ai_reply,
                 "ai_prompt": ai_prompt,
@@ -2382,10 +2392,17 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                 else:
                     forward_to_chat_id = match_cfg.forward_to_chat_id or message.chat.id
                     self.log(f"发送文本：{send_text}至{forward_to_chat_id}")
+                    reply = {}
+                    if match_cfg.should_reply_to_message(message.chat):
+                        reply["reply_parameters"] = ReplyParameters(
+                            message_id=message.id
+                        )
+                        reply["message_thread_id"] = message.message_thread_id
                     await self.send_message(
                         forward_to_chat_id,
                         send_text,
                         delete_after=match_cfg.delete_after,
+                        **reply,
                     )
 
                 if match_cfg.push_via_server_chan:

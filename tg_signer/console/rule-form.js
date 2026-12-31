@@ -185,13 +185,15 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       el("h4", {}, msg("whatToMatch")),
       grid(target(rule, "chat_id", msg("listenChat"), true), senders(rule)),
       matching(rule, "rule", "rule_value"),
-      check(rule, "always_ignore_me", msg("ignoreSelf")),
+      row(check(rule, "always_ignore_me", msg("ignoreSelf")),
+        check(rule, "ignore_sender_chat", msg("ignoreSenderChat"))),
       el("h4", {}, msg("whatToDo")),
       rule.ai_reply
         ? note(msg("aiPriority"))
         : input(rule, "default_send_text", msg("defaultReply"), {
           area: 2, placeholder: msg("defaultReplyHint"),
         }),
+      check(rule, "reply_to_message", msg("replyInSource")),
       advanced(msg("replyOptions"),
         rule.forward_to_chat_id || rule.delete_after != null || rule.send_text_search_regex || rule.send_text_template || rule.ai_reply,
         grid(target(rule, "forward_to_chat_id", msg("replyElsewhere")),
@@ -231,9 +233,9 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       }
       source.oninput = other.oninput = updateScope;
       updateScope();
-      options.push(other, senders(p),
+      options.push(other, senders(p), check(p, "ignore_sender_chat", msg("ignoreSenderChat")),
         number(p, "reply_to_message_id", msg("replyIdFilter"), 1), check(p, "reply_to_me", msg("replyToMe")));
-      active ||= p.chat_ids?.length || p.from_user_ids?.length || p.reply_to_message_id || p.reply_to_me;
+      active ||= p.chat_ids?.length || p.from_user_ids?.length || p.ignore_sender_chat || p.reply_to_message_id || p.reply_to_me;
     } else {
       options.push(target(p, "chat_id", msg("defaultChat")));
       if (type === "timer") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
@@ -253,10 +255,22 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       moveActions(list, index, msg("removeTrigger")));
   }
 
-  function handler(item, index, list, messageOnly) {
+  function handler(item, index, list, triggerTypes) {
     const p = item.params ??= {};
     const name = Object.hasOwn(actions, item.handler) ? item.handler : "custom";
     const fields = [];
+    const messageOnly = item.trigger_type ? item.trigger_type === "message"
+      : triggerTypes.size === 1 && triggerTypes.has("message");
+    if (triggerTypes.size > 1 || item.trigger_type) {
+      const choices = { "": msg("allTriggers") };
+      for (const type of triggerTypes) choices[type] = triggers[type];
+      if (item.trigger_type) choices[item.trigger_type] = triggers[item.trigger_type];
+      fields.push(dropdown(msg("actionTrigger"), choices, item.trigger_type || "", (v) => {
+        if (v) item.trigger_type = v;
+        else delete item.trigger_type;
+        redraw();
+      }));
+    }
     switch (name) {
       case "send_text": case "reply_text": case "ai_reply": {
         if (name === "ai_reply") {
@@ -268,7 +282,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         }
         const dest = target(p, "chat_id", messageOnly ? msg("currentChat") : msg("destChat"));
         if (!messageOnly) {
-          if (name === "send_text") $("input", dest).dataset.sendTarget = "";
+          if (name === "send_text") $("input", dest).dataset.sendTarget = item.trigger_type || "";
           fields.push(dest);
         }
         fields.push(advanced(messageOnly ? msg("destOptions") : msg("deleteOptions"),
@@ -297,10 +311,18 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       case "delay":
         fields.push(number(p, p.delay_seconds != null && p.seconds == null ? "delay_seconds" : "seconds", msg("waitSeconds"), 0, { step: "any" }));
         break;
-      case "schedule_next":
+      case "schedule_next": {
+        const unit = String(p.from_var_unit || "").trim().toLowerCase();
+        const minutes = unit ? ["minute", "minutes", "min", "m"].includes(unit)
+          : ["true", "1", "yes", "y", "on"].includes(String(p.from_var_minutes).toLowerCase());
+        const minuteOffset = p.offset_seconds == null && (p.offset_minutes != null || minutes);
         fields.push(grid(input(p, "trigger_id", msg("targetTimer")), number(p, "delay_seconds", msg("delaySeconds")),
-          input(p, "from_var", msg("fromVar")), number(p, "offset_seconds", msg("offset"), null)));
+          input(p, "from_var", msg("fromVar")),
+          dropdown(msg("varUnit"), { seconds: msg("unitSeconds"), minutes: msg("unitMinutes") },
+            minutes ? "minutes" : "seconds", (v) => { p.from_var_unit = v; redraw(); }),
+          number(p, minuteOffset ? "offset_minutes" : "offset_seconds", minuteOffset ? msg("offsetMinutes") : msg("offset"), null)));
         break;
+      }
       case "random_pick":
         fields.push(input(p, "choices", msg("choices"), { area: 3, convert: lines, required: true }),
           grid(input(p, "var", msg("optionalResult")), target(p)));
@@ -320,8 +342,8 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
 
   function ruleBody(rule) {
     const filters = rule.filters;
-    const messages = rule.triggers.some((item) => item.type === "message");
-    const messageOnly = rule.triggers.every((item) => item.type === "message");
+    const triggerTypes = new Set(rule.triggers.map((item) => item.type));
+    const messages = triggerTypes.has("message");
     return [
       row(el("h4", {}, msg("when")), check(rule, "enabled", msg("enableRule"), true)),
       ...rule.triggers.map(trigger),
@@ -334,11 +356,11 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       messages && !filters ? note(msg("noFilter")) : null,
       messages && filters ? matching(filters, "text_rule", "text_value") : null,
       messages && filters ? advanced(msg("moreFilters"),
-        filters.chat_id || filters.chat_ids?.length || filters.from_user_ids?.length,
+        filters.chat_id || filters.chat_ids?.length || filters.from_user_ids?.length || filters.ignore_sender_chat,
         grid(target(filters), input(filters, "chat_ids", msg("moreChats"), { convert: toIds }),
-          senders(filters, rule.triggers[0]?.params))) : null,
+          senders(filters, rule.triggers[0]?.params), check(filters, "ignore_sender_chat", msg("ignoreSenderChat")))) : null,
       el("h4", {}, msg("actionOrder")),
-      ...rule.handlers.map((item, index, list) => handler(item, index, list, messageOnly)),
+      ...rule.handlers.map((item, index, list) => handler(item, index, list, triggerTypes)),
       button(msg("addAction"), () => { rule.handlers.push({ handler: "send_text", params: {} }); redraw(); }),
       advanced(msg("ruleOptions"), !rule.id || Object.keys(rule.vars ?? {}).length,
         input(rule, "id", msg("ruleId"), { required: true }),
@@ -357,8 +379,11 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       const name = automation ? rule.id || msg("unnamedRule") : rule.chat_id || msg("noChat");
       setText($("summary", detail), msg("ruleSummary", label, index + 1, name, rule.enabled === false ? msg("disabledSuffix") : ""));
       if (automation) {
-        const needsTarget = rule.triggers.some((t) => t.type !== "message" && !t.params?.chat_id);
-        detail.querySelectorAll("[data-send-target]").forEach((input) => { input.required = needsTarget; });
+        detail.querySelectorAll("[data-send-target]").forEach((input) => {
+          const scope = input.dataset.sendTarget;
+          input.required = rule.triggers.some((t) =>
+            (!scope || scope === t.type) && t.type !== "message" && !t.params?.chat_id);
+        });
       }
     };
     detail.oninput();

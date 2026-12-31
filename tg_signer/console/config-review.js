@@ -43,9 +43,12 @@ function monitorLabel(item) {
   if (item.ai_reply) results.push(t("aiReply") + dest);
   else if (item.send_text_search_regex || item.send_text_template) results.push(t("templatePreview") + dest);
   else if (item.default_send_text) results.push(t("replyPreview", quote(item.default_send_text)) + dest);
+  const sameChat = !item.forward_to_chat_id || String(item.forward_to_chat_id).toLowerCase() === String(item.chat_id).toLowerCase();
+  if (results.length && sameChat && item.reply_to_message) results.push(t("replyInSource"));
   if (item.external_forwards?.length) results.push(t("externalPreview"));
   if (item.push_via_server_chan) results.push(t("serverChanPush"));
-  const source = [item.chat_id || t("pendingChat"), item.from_user_ids?.join(t("listSeparator"))].filter(Boolean).join(" · ");
+  const source = [item.chat_id || t("pendingChat"), item.from_user_ids?.join(t("listSeparator")),
+    item.ignore_sender_chat && t("ignoreSenderChat")].filter(Boolean).join(" · ");
   return [source, matchLabel(item.rule || "exact", item.rule_value),
     results.join(t("listSeparator")) || t("matchOnly")].join(" → ");
 }
@@ -66,13 +69,14 @@ function triggerLabel({ type, params }, filters) {
     || (params.chat_id === "" ? t("pendingSource") : t("allChats"));
   const match = matchLabel(filters?.text_rule, filters?.text_value);
   const sender = [params.from_user_ids, filters?.from_user_ids].map((ids) => ids?.join(t("listSeparator"))).filter(Boolean).join(t("and"));
-  return [chats, sender && t("senderPreview", sender), params.reply_to_me && t("replyToSelf"), match].filter(Boolean).join(" · ");
+  return [chats, sender && t("senderPreview", sender),
+    (params.ignore_sender_chat || filters?.ignore_sender_chat) && t("ignoreSenderChat"),
+    params.reply_to_me && t("replyToSelf"), match].filter(Boolean).join(" · ");
 }
 
 function ruleLabel(rule) {
   if (rule.enabled === false) return t("disabledPreview", rule.id);
-  const when = rule.triggers.map((trigger) => triggerLabel(trigger, rule.filters)).join(t("or"));
-  const steps = rule.handlers.map(({ handler, params }) => {
+  function step({ handler, params }) {
     const target = params?.chat_id || params?.to_chat_id;
     if (handler === "forward") return t("forwardPreview", target || t("pendingTarget"));
     if (handler === "send_text" || handler === "reply_text") {
@@ -81,8 +85,15 @@ function ruleLabel(rule) {
     }
     if (handler === "ai_reply" && params?.store_var) return t("storePreview");
     return actions[handler] || handler || t("unnamedAction");
-  });
-  return [when || t("missingTrigger"), steps.join(" → ") || t("missingAction")].join(" → ");
+  }
+  if (rule.triggers.length && rule.handlers.some((item) => item.trigger_type)) {
+    return rule.triggers.map((trigger) => {
+      const steps = rule.handlers.filter((item) => !item.trigger_type || item.trigger_type === trigger.type);
+      return triggerLabel(trigger, rule.filters) + " → " + (steps.map(step).join(" → ") || t("noActions"));
+    }).join(" · ");
+  }
+  const when = rule.triggers.map((trigger) => triggerLabel(trigger, rule.filters)).join(t("or"));
+  return [when || t("missingTrigger"), rule.handlers.map(step).join(" → ") || t("missingAction")].join(" → ");
 }
 
 // 仅摘要展示常用字段，不输出提示词、请求头、密钥或自定义参数。
