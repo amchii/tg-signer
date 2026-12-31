@@ -2,6 +2,16 @@
 
 ## 版本变动日志
 
+### 0.11.0b1
+
+- Web 控制台支持中英文切换，改进手机布局。可从示例创建签到、监控和自动化配置，预览执行时间，启动前核对账户和动作
+- 三类配置均支持表单和 JSON 编辑、导入导出与批量备份。自动化配置还支持 YAML，直接编辑原文可保留注释。可用模拟消息测试规则匹配，无需发送消息或调用 AI
+- 支持多账户批量启动、暂停和恢复持久任务。服务重启后已暂停的任务保持暂停。修改运行中的配置时，可确认重启相关任务以应用更改
+- 签到失败后可只重试失败的对话，不改变下一轮计划。重试会从第一个动作开始，可能重复发送消息。新增签到日历、按对话统计的成功率和 CSV 导出
+- 控制台新增消息工具，可发送文本和骰子、安排 Telegram 定时消息、查询成员和话题。设置页可管理大模型、代理和文件中的 API Token
+- 自动化状态按 Telegram 用户隔离，定时规则变更后重新计算下次执行时间。升级后，旧版 `state.json` 会关联到首次加载它的用户。**多账户共用配置时，请先用原账户单独运行一次**
+- 安装预发布版可运行 `pip install -U "tg-signer[api,yaml]==0.11.0b1"`。Docker 镜像 `ghcr.io/amchii/tg-signer:0.11.0b1` 已包含 YAML 支持，`latest` 仍指向稳定版
+
 ### 0.10.0
 
 本次正式版与 `0.10.0b2` 功能一致。从 `0.9.3` 升级时请留意以下变化。
@@ -145,6 +155,16 @@
 - 调用 AI 识别图片点击键盘
 
 ## Changelog
+
+### 0.11.0b1
+
+- Switch between English and Chinese in the web console and use the improved mobile layout. Start with examples for check-ins, monitoring, and automation, preview schedules, and review accounts and actions before running a task.
+- Edit all three configuration types in forms or JSON, import and export individual configurations, or back them up together. The raw YAML editor for automation preserves comments. Test rule matches with simulated messages without sending anything or calling AI.
+- Launch tasks for multiple accounts, pause and resume persistent tasks, and keep paused tasks paused across server restarts. When saving a configuration, you can restart the affected tasks to apply changes.
+- Retry only failed chats without changing the next scheduled check-in. Retries start from the first action and may resend messages. Explore the check-in calendar, review per-chat success rates, and export filtered records as CSV.
+- Use the console to send text and dice, schedule Telegram messages, and look up members and topics. Manage AI settings, the proxy, and file-based API tokens in Settings.
+- Automation now stores state separately for each Telegram user and recalculates the next run when a schedule changes. The first user to load a legacy `state.json` inherits it. **If several accounts share a configuration, run it with the original account alone first.**
+- Install the prerelease with `pip install -U "tg-signer[api,yaml]==0.11.0b1"`. The Docker image `ghcr.io/amchii/tg-signer:0.11.0b1` includes YAML support. The `latest` tag stays on the stable release.
 
 ### 0.10.0
 
