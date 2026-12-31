@@ -103,3 +103,4 @@ Run a monitor with `tg-signer monitor run my_monitor`. Set `reply_to_message` to
 - Set the **time zone** with `TZ`. Otherwise the scheduler uses the local time zone and falls back to `Asia/Shanghai`.
 - Configure **AI** under Settings → AI or with `tg-signer llm-config`. You can also set `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `OPENAI_MODEL`. Image questions require a model that accepts images.
 - The **working directory** defaults to `.signer/`. Change it with `--workdir`. Configurations live in `signs/`, `monitors/` and `automations/`. Check-in records and task history go into `data.sqlite3`. Run `tg-signer migrate-sign-records` to migrate legacy JSON records.
+- **Logs** go to `logs/` by default. Use `--log-dir` to change the directory or `--log-file` to override the path of the main log, `tg-signer.log`.

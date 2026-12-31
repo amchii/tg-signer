@@ -22,7 +22,6 @@ def _free_port() -> int:
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable smoke test")
 def test_uvicorn_process_starts_authenticates_and_stops(tmp_path):
-    root = Path(__file__).resolve().parents[1]
     executable = Path(sysconfig.get_path("scripts")) / "tg-signer"
 
     port = _free_port()
@@ -38,14 +37,14 @@ def test_uvicorn_process_starts_authenticates_and_stops(tmp_path):
             "--session_dir",
             str(tmp_path / "sessions"),
             "--log-dir",
-            str(tmp_path / "logs"),
+            str(tmp_path / "server-logs"),
             "serve",
             "--host",
             "127.0.0.1",
             "--port",
             str(port),
         ],
-        cwd=root,
+        cwd=tmp_path,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -70,6 +69,7 @@ def test_uvicorn_process_starts_authenticates_and_stops(tmp_path):
                 time.sleep(0.05)
 
         assert health["status"] == "ok"
+        assert (tmp_path / "server-logs" / "tg-signer.log").is_file()
         with urlopen(f"{base_url}/console/", timeout=1) as response:
             console = response.read().decode("utf-8")
         assert "tg-signer Console" in console

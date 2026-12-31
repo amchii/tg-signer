@@ -111,10 +111,8 @@ def run_signers(tasks, num_of_dialogs, folder):
 @click.option(
     "--log-file",
     "log_file",
-    default="logs/tg-signer.log",
-    show_default=True,
     type=click.Path(),
-    help="日志文件路径, 可以是相对路径",
+    help="主日志文件路径，可以是相对路径，默认为日志目录下的 tg-signer.log",
 )
 @click.option(
     "--log-dir",
@@ -181,7 +179,7 @@ def run_signers(tasks, num_of_dialogs, folder):
 def tg_signer(
     ctx: click.Context,
     log_level: str,
-    log_file: str,
+    log_file: str | None,
     log_dir: str,
     proxy: str,
     session_dir: str,

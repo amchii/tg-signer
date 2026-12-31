@@ -103,3 +103,4 @@ tg-signer automation run my_auto
 - **时区**　优先使用 `TZ`，其次使用系统本地时区，无法识别时使用 `Asia/Shanghai`。
 - **AI**　在「设置 → 大模型」或用 `tg-signer llm-config` 配置。也可设置 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL`。图片题需要支持图片的模型。
 - **数据**　工作目录默认为 `.signer/`，可用 `--workdir` 修改。签到、监控、自动化配置分别位于 `signs/`、`monitors/`、`automations/`。签到记录和任务历史保存在 `data.sqlite3`，旧版 JSON 记录可用 `tg-signer migrate-sign-records` 迁移。
+- **日志**　默认写入 `logs/`，可用 `--log-dir` 更改目录。主日志默认为该目录下的 `tg-signer.log`，也可以用 `--log-file` 单独指定路径。
