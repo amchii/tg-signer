@@ -816,6 +816,219 @@ def test_normal_run_retries_after_telegram_transport_failure(
     assert signer.load_sign_record()
 
 
+@pytest.mark.parametrize("transport_error", [ConnectionError, TimeoutError])
+def test_normal_run_does_not_replay_completed_chats_after_transport_failure(
+    signer_factory, telegram_server, monkeypatch, transport_error, core_asyncio
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=chat_id,
+                    action_interval=0,
+                    actions=[SendTextAction(text="checkin")],
+                )
+                for chat_id in (1, 2, 3)
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+
+    async def send_message(chat_id, *_args, **_kwargs):
+        connection = len(telegram_server.started)
+        attempts.append((connection, chat_id))
+        if connection == 1 and chat_id == 2:
+            raise transport_error("Telegram transport interrupted")
+
+    async def skip_retry_delay(delay):
+        if delay != 30:
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr(signer.app, "send_message", send_message)
+    core_asyncio.sleep = skip_retry_delay
+
+    result = signer.app_run(
+        asyncio.wait_for(signer.normal_run(only_once=True), timeout=5)
+    )
+
+    assert attempts == [(1, 1), (1, 2), (2, 2), (2, 3)]
+    assert result.outcome == "success"
+    assert result.total == 3
+    assert result.succeeded == 3
+    stats = signer.sign_record_store.daily_stats()
+    assert len(stats) == 1
+    assert stats[0]["attempted"] == 3
+    assert stats[0]["succeeded"] == 3
+    assert signer.load_sign_record()
+
+
+def test_normal_run_preserves_prior_failure_after_transport_failure(
+    signer_factory, telegram_server, monkeypatch, core_asyncio
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=chat_id,
+                    action_interval=0,
+                    actions=[SendTextAction(text="checkin")],
+                )
+                for chat_id in (1, 2, 3)
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+
+    async def send_message(chat_id, *_args, **_kwargs):
+        connection = len(telegram_server.started)
+        attempts.append((connection, chat_id))
+        if connection == 1 and chat_id == 1:
+            raise OSError("chat action failed")
+        if connection == 1 and chat_id == 3:
+            raise ConnectionError("Telegram transport interrupted")
+
+    async def skip_retry_delay(delay):
+        if delay != 30:
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr(signer.app, "send_message", send_message)
+    core_asyncio.sleep = skip_retry_delay
+
+    result = signer.app_run(
+        asyncio.wait_for(signer.normal_run(only_once=True), timeout=5)
+    )
+
+    assert attempts == [(1, 1), (1, 2), (1, 3), (2, 3)]
+    assert result.outcome == "partial"
+    assert result.total == 3
+    assert result.succeeded == 2
+    assert result.failed_chats == [1]
+    assert result.failed_targets == [(0, 1, None)]
+    stats = signer.sign_record_store.daily_stats()
+    assert len(stats) == 1
+    assert stats[0]["attempted"] == 3
+    assert stats[0]["succeeded"] == 2
+    assert signer.load_sign_record()
+
+
+def test_normal_run_persists_record_when_retry_tail_fails_after_prior_success(
+    signer_factory, telegram_server, monkeypatch, core_asyncio
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=chat_id,
+                    action_interval=0,
+                    actions=[SendTextAction(text="checkin")],
+                )
+                for chat_id in (1, 2)
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+
+    async def send_message(chat_id, *_args, **_kwargs):
+        connection = len(telegram_server.started)
+        attempts.append((connection, chat_id))
+        if connection == 1 and chat_id == 2:
+            raise TimeoutError("Telegram transport interrupted")
+        if connection == 2 and chat_id == 2:
+            raise ValueError("image answer invalid")
+
+    async def skip_retry_delay(delay):
+        if delay != 30:
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr(signer.app, "send_message", send_message)
+    core_asyncio.sleep = skip_retry_delay
+
+    result = signer.app_run(
+        asyncio.wait_for(signer.normal_run(only_once=True), timeout=5)
+    )
+
+    assert attempts == [(1, 1), (1, 2), (2, 2)]
+    assert result.outcome == "partial"
+    assert result.total == 2
+    assert result.succeeded == 1
+    assert result.failed_chats == [2]
+    assert signer.load_sign_record()
+
+
+def test_normal_run_retry_does_not_replay_completed_chats_after_transport_failure(
+    signer_factory, telegram_server, monkeypatch
+):
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=chat_id,
+                    action_interval=0,
+                    actions=[SendTextAction(text="checkin")],
+                )
+                for chat_id in (1, 2, 3)
+            ],
+            sign_at="0 0 * * *",
+            sign_interval=0,
+        )
+    )
+    attempts = []
+    results = []
+    stop_event = asyncio.Event()
+
+    async def send_message(chat_id, *_args, **_kwargs):
+        connection = len(telegram_server.started)
+        attempts.append((connection, chat_id))
+        if connection == 1 and chat_id in (2, 3):
+            raise ValueError("initial failure")
+        if connection == 2 and chat_id == 3:
+            raise ConnectionError("transport interrupted during retry")
+
+    def on_sign_result(res):
+        results.append((res.total, res.succeeded, res.failed_chats))
+        if len(results) >= 2:
+            stop_event.set()
+
+    def on_retry_ready(event):
+        if event is not None and len(results) == 1:
+            event.set()
+
+    async def skip_retry_delay(event, delay):
+        if delay == 30:
+            return False
+        return await asyncio.wait_for(event.wait(), timeout=delay)
+
+    signer.on_sign_result = on_sign_result
+    signer.on_retry_ready = on_retry_ready
+    monkeypatch.setattr(signer.app, "send_message", send_message)
+    monkeypatch.setattr(signer, "sleep_or_stop", skip_retry_delay)
+
+    signer.app_run(
+        asyncio.wait_for(signer.normal_run(stop_event=stop_event), timeout=5)
+    )
+
+    assert attempts == [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)]
+    assert results == [(3, 1, [2, 3]), (3, 3, [])]
+    stats = signer.sign_record_store.daily_stats()
+    assert len(stats) == 1
+    assert stats[0]["attempted"] == 5
+    assert stats[0]["succeeded"] == 3
+
+
 @pytest.mark.parametrize(
     ("action", "status_code", "payload", "expected_error"),
     [
