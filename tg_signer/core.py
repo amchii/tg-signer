@@ -18,6 +18,7 @@ from itertools import count
 from traceback import format_tb
 from typing import (
     Annotated,
+    Any,
     Awaitable,
     BinaryIO,
     Callable,
@@ -1688,9 +1689,22 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         sign_record = self.load_sign_record()
         chat_ids = [chat.chat_id for _, chat in chats]
 
-        async def sign_once(targets: list[tuple[int, SignChatV3]]) -> SignResult:
-            result = SignResult(total=len(targets), failed_chats=[])
-            for index, chat in targets:
+        async def sign_once(
+            targets: list[tuple[int, SignChatV3]],
+            *,
+            pending: list[tuple[int, SignChatV3]] | None = None,
+            failed_chats: list[ChatId] | None = None,
+            failed_targets: list[tuple[int, ChatId, int | None]] | None = None,
+            total: int | None = None,
+        ) -> SignResult:
+            # 跨连接重试时保留本轮已完成/已失败的对话，避免重复签到。
+            result = SignResult(
+                total=len(targets) if total is None else total,
+                failed_chats=failed_chats if failed_chats is not None else [],
+                failed_targets=failed_targets if failed_targets is not None else [],
+            )
+            remaining = list(targets) if pending is None else pending
+            for index, chat in list(remaining):
                 route_key = None
                 try:
                     route_key = await self.resolve_chat_route_key(chat)
@@ -1718,6 +1732,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 finally:
                     if route_key is not None:
                         self.context.chat_messages[route_key].clear()
+                remaining.pop(0)
                 await asyncio.sleep(config.sign_interval)
             if result.succeeded:
                 self.persist_sign_record(sign_record, str(now.date()), now.isoformat())
@@ -1755,6 +1770,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         )
         retry_chats = None
         next_run = None
+        pending_round: dict[str, Any] | None = None
         while stop_event is None or not stop_event.is_set():
             try:
                 async with self.client_session():
@@ -1771,17 +1787,60 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                             else str(now.date())
                         )
                         self.context = self.ensure_ctx()
-                        if retry_chats is not None:
+                        if pending_round is not None:
+                            self.log_progress(
+                                f"连接恢复，继续本轮剩余的 {len(pending_round['pending'])} 个对话"
+                            )
+                            result = await sign_once(
+                                pending_round["pending"],
+                                pending=pending_round["pending"],
+                                failed_chats=pending_round["failed_chats"],
+                                failed_targets=pending_round["failed_targets"],
+                                total=pending_round["total"],
+                            )
+                            if pending_round["is_retry"]:
+                                # 任务详情仍展示整轮汇总，日统计按实际尝试次数累计。
+                                result.total = len(chats)
+                            pending_round = None
+                        elif retry_chats is not None:
                             self.log_progress(
                                 f"仅重试上轮失败的 {len(retry_chats)} 个对话"
                             )
-                            result = await sign_once(retry_chats)
+                            pending_round = {
+                                "pending": list(retry_chats),
+                                "failed_chats": [],
+                                "failed_targets": [],
+                                "total": len(retry_chats),
+                                "is_retry": True,
+                            }
+                            result = await sign_once(
+                                retry_chats,
+                                pending=pending_round["pending"],
+                                failed_chats=pending_round["failed_chats"],
+                                failed_targets=pending_round["failed_targets"],
+                                total=pending_round["total"],
+                            )
                             # 任务详情仍展示整轮汇总，日统计按实际尝试次数累计。
                             result.total = len(chats)
-                        else:
-                            result = (
-                                await sign_once(chats) if need_sign(last_date) else None
+                            pending_round = None
+                        elif need_sign(last_date):
+                            pending_round = {
+                                "pending": list(chats),
+                                "failed_chats": [],
+                                "failed_targets": [],
+                                "total": len(chats),
+                                "is_retry": False,
+                            }
+                            result = await sign_once(
+                                chats,
+                                pending=pending_round["pending"],
+                                failed_chats=pending_round["failed_chats"],
+                                failed_targets=pending_round["failed_targets"],
+                                total=pending_round["total"],
                             )
+                            pending_round = None
+                        else:
+                            result = None
                         if result and self.on_sign_result:
                             self.on_sign_result(result)
                         resume = False
