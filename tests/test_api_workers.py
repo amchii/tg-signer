@@ -30,6 +30,11 @@ from tg_signer.task_manager import TaskSpec
 CHAT = -1000000000005
 
 
+def parse_api_datetime(value: str) -> datetime:
+    # Python 3.10 的 fromisoformat 不支持 API 返回的 UTC 后缀 Z。
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 @pytest.fixture
 def settings(api_settings, telegram_server):
     telegram_server.responses[raw.functions.contacts.ResolveUsername] = (
@@ -652,9 +657,7 @@ def test_recent_chats_from_disk_after_restart(settings, telegram_server):
     with auth_client(settings) as client:
         snapshot = client.get("/api/v1/chats").json()
         assert snapshot["chats"] == chats
-        timestamp = datetime.fromisoformat(
-            snapshot["updated_at"].replace("Z", "+00:00")
-        )
+        timestamp = parse_api_datetime(snapshot["updated_at"])
         assert timestamp.timestamp() == pytest.approx(path.stat().st_mtime, abs=1e-6)
         path.write_text("[]", encoding="utf-8")
         empty = client.get("/api/v1/chats").json()
@@ -1044,7 +1047,7 @@ def test_pause_release_restore_and_restart(settings, telegram_server):
         path = "/api/v1/tasks/" + paused["id"]
         assert client.post(path + "/resume").json()["id"] == paused["id"]
         resumed = wait_task(client, path, lambda task: task["next_run_at"])
-        assert datetime.fromisoformat(resumed["next_run_at"]).minute % 10 == 0
+        assert parse_api_datetime(resumed["next_run_at"]).minute % 10 == 0
         assert "paused" not in history.active()[0]
         new = client.post(path + "/restart").json()
         assert new["id"] != paused["id"]
@@ -1116,7 +1119,7 @@ def test_update_config_restores_running_only(settings, telegram_server):
         cfg["sign_at"] = "*/5 * * * *"
         assert client.put(path + "?restart=true", json=cfg).status_code == 200
         resumed = wait_task(client, task_path, lambda t: t["next_run_at"])
-        assert datetime.fromisoformat(resumed["next_run_at"]).minute % 5 == 0
+        assert parse_api_datetime(resumed["next_run_at"]).minute % 5 == 0
         assert client.post(task_path + "/pause").json()["status"] == "paused"
         assert client.put(path + "?restart=true", json=cfg).status_code == 200
         assert client.get(task_path).json()["status"] == "paused"
